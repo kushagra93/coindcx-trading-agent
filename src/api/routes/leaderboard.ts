@@ -15,8 +15,8 @@ import {
 
 export async function leaderboardRoutes(app: FastifyInstance) {
 
-  // Live leaderboard powered by GMGN
-  app.get<{ Querystring: { sort?: string; period?: string; limit?: string } }>(
+  // Live leaderboard powered by GMGN / Hyperliquid
+  app.get<{ Querystring: { sort?: string; period?: string; limit?: string; source?: string } }>(
     '/api/v1/leaderboard',
     async (request) => {
       const period = (request.query.period === '30d' ? '30d' : '7d') as '7d' | '30d';
@@ -27,12 +27,15 @@ export async function leaderboardRoutes(app: FastifyInstance) {
       };
       const orderBy = sortMap[request.query.sort ?? 'pnl'] ?? 'pnl_7d';
       const limit = Math.min(parseInt(request.query.limit ?? '30'), 50);
+      const validSources = ['solana', 'hyperliquid', 'bnb', 'auto'] as const;
+      const source = (validSources.includes(request.query.source as any) ? request.query.source : 'solana') as 'solana' | 'hyperliquid' | 'bnb' | 'auto';
 
-      const traders = await fetchTopTraders(period, orderBy);
+      const traders = await fetchTopTraders(period, orderBy, source);
 
       return {
         traders: traders.slice(0, limit),
         period,
+        source,
         total: traders.length,
       };
     }

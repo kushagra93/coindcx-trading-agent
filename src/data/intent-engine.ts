@@ -26,6 +26,23 @@ export const TRADING_TOOLS: ToolFunction[] = [
   {
     type: 'function',
     function: {
+      name: 'trade_perps',
+      description: 'Buy or sell perpetual contracts on Hyperliquid. Use for US stock perps (AAPL, TSLA, NVDA, MSFT, GOOGL, AMZN, META, NFLX, AMD, COIN, MSTR, SPY, QQQ, IWM) or crypto perps (BTC, ETH, SOL, etc). Use when user mentions "perps", "perpetual", "long", "short", or trades a US stock ticker.',
+      parameters: {
+        type: 'object',
+        properties: {
+          side: { type: 'string', enum: ['buy', 'sell'], description: 'Buy (long) or sell (short)' },
+          token: { type: 'string', description: 'Asset symbol like AAPL, TSLA, BTC, ETH, SOL etc.' },
+          amount_usd: { type: 'number', description: 'Amount in USD. Default $200.' },
+          leverage: { type: 'number', description: 'Leverage multiplier. Default 1x.' },
+        },
+        required: ['side', 'token'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'confirm_trade',
       description: 'Confirm a previously previewed buy or sell trade. Use when user says "confirm", "yes", "do it", "go ahead" after seeing a trade preview.',
       parameters: {
@@ -339,6 +356,62 @@ export const TRADING_TOOLS: ToolFunction[] = [
   {
     type: 'function',
     function: {
+      name: 'batch_buy_trending',
+      description: 'Buy/trade ALL trending or hot tokens at once. Use when user says "trade all hot tokens", "buy all trending", "ape into all hot right now", "trade all hot right now tokens on solana/base". Executes multiple buys automatically.',
+      parameters: {
+        type: 'object',
+        properties: {
+          chain: { type: 'string', description: 'Chain to filter: solana, base, ethereum, arbitrum. Default solana.' },
+          amount_per_token: { type: 'number', description: 'USD amount per token. Default $50.' },
+          max_tokens: { type: 'number', description: 'Max number of tokens to buy. Default 5.' },
+          min_liquidity: { type: 'number', description: 'Minimum liquidity in USD. Default 20000.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'sell_all',
+      description: 'Sell all tokens or all profitable tokens in the wallet. Use when user wants to sell everything, dump all holdings, sell all in profit, close all positions, sell winners, or sell losers.',
+      parameters: {
+        type: 'object',
+        properties: {
+          filter: { type: 'string', enum: ['all', 'profitable', 'losing'], description: 'Which tokens to sell. Default all.' },
+          chain: { type: 'string', description: 'Chain to sell on (solana, base, etc). Default solana.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'swap_hype_to_usdc',
+      description: 'Swap/sell HYPE for USDC on Hyperliquid spot market. Use when user wants to convert HYPE to USDC, swap HYPE, sell HYPE for USDC, swap hyperliquid to usdc, or convert HYPE for perps collateral.',
+      parameters: {
+        type: 'object',
+        properties: {
+          amount: { type: 'number', description: 'Amount of HYPE to swap. If not specified, swaps all available.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'transfer_hype_to_l1',
+      description: 'Transfer HYPE from HyperEVM to Hyperliquid L1 for perps trading. Use when user says "transfer HYPE to hyperliquid", "move HYPE to L1", "bridge HYPE for perps", "send HYPE to HL", or "deposit HYPE for trading".',
+      parameters: {
+        type: 'object',
+        properties: {
+          amount: { type: 'string', description: 'Amount of HYPE to transfer. If not specified, transfers all available minus gas reserve.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'general_question',
       description: 'Answer a general crypto/trading question that doesn\'t match any specific action.',
       parameters: {
@@ -362,6 +435,10 @@ SECURITY:
 Rules:
 - If the user says "confirm", "yes", "go ahead", "do it" after a trade preview, call confirm_trade
 - "ape into X" = buy X, "dump X" / "sell my X bags" = sell X
+- US stock symbols (AAPL, TSLA, NVDA, MSFT, GOOGL, AMZN, META, NFLX, AMD, COIN, MSTR, SPY, QQQ, IWM) = trade_perps (always perpetual contracts on Hyperliquid)
+- "long X" / "short X" / "perps" / "perpetual" / "futures" = trade_perps
+- "long AAPL $500" = trade_perps with side=buy, token=AAPL, amount_usd=500
+- "short TSLA" = trade_perps with side=sell, token=TSLA
 - "set a stop loss" / "take profit" / "sell at X price" = set_limit_order
 - "DCA into X" / "auto-buy X daily" = setup_dca
 - "alert me when X hits Y" / "notify when" = set_price_alert
@@ -386,7 +463,18 @@ Smart discovery (smart_discovery):
 - "new tokens launched today" = new_launches
 - "high volume Solana tokens" = high_volume
 - "tokens with strong buy pressure" = buy_pressure
-- "low cap gems under 1M" = low_mcap_gem`;
+- "low cap gems under 1M" = low_mcap_gem
+
+Sell all (sell_all):
+- "sell all", "dump everything", "sell all my tokens", "close all positions", "sell all holdings" = sell_all with filter=all
+- "sell all tokens in profit" / "sell winners" / "sell all profitable" = sell_all with filter=profitable
+- "sell losers" / "sell all at a loss" / "dump losing tokens" = sell_all with filter=losing
+- This is for selling MULTIPLE tokens from the wallet at once, not a single token
+
+Batch buy trending (batch_buy_trending):
+- "trade all hot right now tokens" / "buy all trending tokens" / "ape into all hot tokens" / "trade all hot tokens on solana" / "buy all trending on base"
+- This is for BUYING MULTIPLE trending tokens at once, not just viewing them
+- If user says "trade" + "all" + "hot/trending/new" → batch_buy_trending (NOT get_trending)`;
 
 export interface ParsedIntent {
   action: string;
@@ -397,6 +485,24 @@ export async function extractIntent(
   userMessage: string,
   conversationContext?: string,
 ): Promise<ParsedIntent> {
+  // Pre-LLM check: batch_buy_trending is frequently misclassified by LLMs
+  const lower = userMessage.toLowerCase();
+  if ((lower.match(/\b(trade|buy|ape).*(all|every|batch).*(hot|trending|top)/i) ||
+       lower.match(/\b(all|every|batch).*(hot|trending|top).*(trade|buy|ape|token)/i)) &&
+      !lower.includes('screen') && !lower.includes('show') && !lower.includes('list')) {
+    // Support multiple chains with "or"
+    const chains: string[] = [];
+    if (lower.includes('solana') || lower.includes('sol ')) chains.push('solana');
+    if (lower.includes('base')) chains.push('base');
+    if (lower.match(/\beth\b/) || lower.includes('ethereum')) chains.push('ethereum');
+    if (lower.includes('arb')) chains.push('arbitrum');
+    const chain = chains.length > 0 ? chains.join(',') : 'solana';
+    const amountMatch = lower.match(/\$\s*([\d,]+(?:\.\d+)?)/);
+    const amount = amountMatch ? parseFloat(amountMatch[1].replace(/,/g, '')) : 50;
+    log.info({ action: 'batch_buy_trending', chain, amount }, 'Pre-LLM intent match: batch_buy_trending');
+    return { action: 'batch_buy_trending', params: { chain, amount_per_token: amount } };
+  }
+
   if (!isLLMAvailable()) {
     return regexFallback(userMessage);
   }
@@ -446,6 +552,7 @@ export async function extractIntent(
 const SOLANA_ADDR = /\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/;
 const EVM_ADDR = /\b0x[a-fA-F0-9]{40}\b/;
 const ALL_TOKENS = /\b(sol|bonk|eth|wif|pepe|jup|aero|brett|btc|degen|toshi|fartcoin|popcat|myro|giga|mew|bome|mog|wen|arb|gmx|pendle|pol|aave|bnb|op|avax|shib|link|uni|sui|apt)\b/i;
+const US_STOCK_SYMBOLS = /\b(TSLA|AAPL|NVDA|MSFT|GOOGL|AMZN|META|NFLX|AMD|COIN|MSTR|SPY|QQQ|IWM)\b/i;
 
 function extractTokenRegex(text: string): string | null {
   const match = text.match(ALL_TOKENS);
@@ -493,6 +600,13 @@ function regexFallback(text: string): ParsedIntent {
     return { action: 'set_conditional_rule', params: { token: token ?? '', condition: 'death_cross', action: 'sell' } };
   if (t.match(/\b(volume.?spike)/))
     return { action: 'set_conditional_rule', params: { token: token ?? '', condition: 'volume_spike', action: 'buy' } };
+  // Batch buy trending — must be before generic buy/sell to catch "trade all hot tokens"
+  if (t.match(/\b(trade|buy|ape).*(all|every|batch).*(hot|trending|top|new|launch)/i) ||
+      t.match(/\b(all|every|batch).*(hot|trending|top).*(trade|buy|ape|token)/i)) {
+    const chain = t.includes('base') ? 'base' : t.includes('eth') ? 'ethereum' : t.includes('arb') ? 'arbitrum' : 'solana';
+    return { action: 'batch_buy_trending', params: { chain, amount_per_token: amount !== 200 ? amount : 50 } };
+  }
+
   if (t.match(/\b(new.*(token|launch|listed))/))
     return { action: 'smart_discovery', params: { filter: 'new_launches' } };
   if (t.match(/\b(buy.?pressure|sell.?pressure)/))
@@ -528,6 +642,30 @@ function regexFallback(text: string): ParsedIntent {
     return { action: 'screen_token', params: { token: token ?? '' } };
   if (t.includes('price') || t.match(/\b(how much|what.*(cost|worth))\b/))
     return { action: 'get_price', params: { token: token ?? '' } };
+  // US stock perps / long / short detection (before generic buy/sell)
+  const stockMatch = text.match(US_STOCK_SYMBOLS);
+  if (stockMatch) {
+    const side = t.includes('short') || t.includes('sell') ? 'sell' : 'buy';
+    return { action: 'trade_perps', params: { side, token: stockMatch[1].toUpperCase(), amount_usd: amount } };
+  }
+  if (t.match(/\b(long|short)\b/) && token) {
+    const side = t.includes('short') ? 'sell' : 'buy';
+    return { action: 'trade_perps', params: { side, token: token, amount_usd: amount } };
+  }
+  if (t.match(/\b(perps?|perpetual|futures?)\b/) && token) {
+    const side = t.includes('sell') || t.includes('short') ? 'sell' : 'buy';
+    return { action: 'trade_perps', params: { side, token: token, amount_usd: amount } };
+  }
+  if (t.match(/\b(swap|convert)\b.*\bhype\b.*\busdc\b/) ||
+      t.match(/\bhype\b.*\b(to|into|for)\b.*\busdc\b/) ||
+      t.match(/\b(swap|convert)\b.*\bhyperliquid\b.*\busdc\b/))
+    return { action: 'swap_hype_to_usdc', params: {} };
+  if (t.match(/\b(transfer|move|send|bridge|deposit)\b.*\b(hype|hyperliquid|hl|l1|perps)\b/) ||
+      t.match(/\bhype\b.*\b(to|for)\b.*\b(l1|hyperliquid|hl|perps)\b/))
+    return { action: 'transfer_hype_to_l1', params: {} };
+  if (t.match(/\b(sell|dump|close).*(all|every|everything|holdings|positions)\b/) ||
+      t.match(/\b(all|every).*(sell|dump|close)\b/))
+    return { action: 'sell_all', params: { filter: t.includes('profit') || t.includes('winner') ? 'profitable' : t.includes('los') ? 'losing' : 'all' } };
   if (t.includes('sell'))
     return { action: 'execute_trade', params: { side: 'sell', token: token ?? '', amount_usd: amount } };
   if (t.includes('buy') || t.includes('ape') || t.includes('grab'))

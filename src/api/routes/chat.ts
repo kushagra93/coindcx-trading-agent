@@ -54,6 +54,7 @@ import {
   type ConditionType,
   type ActionType,
 } from '../../data/conditional-rules.js';
+import { addTokenMint, resolveTokenMint } from '../../data/jupiter-swap.js';
 
 const log = createChildLogger('chat');
 
@@ -88,7 +89,7 @@ type ChatCard =
   | { type: 'token_price'; data: TokenMetrics }
   | { type: 'trending'; data: TokenMetrics[] }
   | { type: 'trade_preview'; data: { symbol: string; amount: number; price: number; chain: string; slippage?: number } }
-  | { type: 'portfolio'; data: { positions: any[]; totalInvested: number; totalSold: number } }
+  | { type: 'portfolio'; data: { positions: any[]; totalInvested: number; totalSold: number; history?: any[] } }
   | { type: 'leaderboard'; data: any }
   | { type: 'copy_trade_config'; data: any }
   | { type: 'copy_trade_manager'; data: any }
@@ -98,7 +99,8 @@ type ChatCard =
   | { type: 'price_alert'; data: any }
   | { type: 'ta_indicators'; data: any }
   | { type: 'conditional_rule'; data: any }
-  | { type: 'smart_discovery'; data: any };
+  | { type: 'smart_discovery'; data: any }
+  | { type: 'batch_trade_results'; data: any };
 
 // ─── LLM-powered response generation (Tier 2: cheap model) ─────────
 
@@ -364,15 +366,217 @@ async function handleConfirmTrade(side: string, token: string, amountUsd: number
 
 async function handleSellFromPortfolio(token: string, amountUsd: number, userMsg: string, history: LLMMessage[]): Promise<ChatResponse> {
   const portfolio = await fetchPortfolio();
-  const held = portfolio.positions.filter((p: any) => p.side === 'buy' && p.symbol.toUpperCase() === token.toUpperCase());
 
-  if (held.length === 0) {
-    const context = `User wants to sell ${token} but does NOT hold any ${token} in their portfolio. Their holdings: ${portfolio.positions.filter((p: any) => p.side === 'buy').map((p: any) => p.symbol).join(', ') || 'empty'}`;
-    const text = await generateLLMResponse(userMsg, context, history);
-    return { text, intent: 'sell', cards: [], suggestions: ['portfolio', 'trending'] };
+  // 1. Check internal positions first (agent-tracked trades)
+  const held = portfolio.positions.filter((p: any) => p.side === 'buy' && p.symbol.toUpperCase() === token.toUpperCase());
+  if (held.length > 0) {
+    return handleConfirmTrade('sell', token, amountUsd || 200, userMsg, history);
   }
 
-  return handleConfirmTrade('sell', token, amountUsd || 200, userMsg, history);
+  // 2. Check on-chain wallet tokens
+  const walletTokens = portfolio.wallet?.tokens ?? [];
+  const tokenUpper = token.toUpperCase();
+
+  // Match by symbol or by mint address
+  const isContractAddr = token.length >= 32 && !token.includes(' ');
+  const onChainMatch = walletTokens.find((t: any) => {
+    if (isContractAddr) return t.mint === token;
+    const sym = (t.symbol ?? '').toUpperCase();
+    return sym === tokenUpper || sym.startsWith(tokenUpper);
+  });
+
+  if (onChainMatch) {
+    // Register the mint so Jupiter can resolve it
+    if (!resolveTokenMint(token)) {
+      addTokenMint(token, onChainMatch.mint);
+      log.info({ symbol: token, mint: onChainMatch.mint }, 'Registered on-chain token mint for sell');
+    }
+    // Estimate sell amount from on-chain balance if no explicit amount
+    const estimatedUsd = amountUsd || Math.max(onChainMatch.uiAmount * 0.001, 1); // fallback; trade route will use actual price
+    return handleConfirmTrade('sell', token, amountUsd || 200, userMsg, history);
+  }
+
+  // 3. Try resolving via DexScreener/Birdeye to find the mint
+  const metrics = await getTokenBySymbol(token);
+  if (metrics?.address) {
+    const mintMatch = walletTokens.find((t: any) => t.mint === metrics.address);
+    if (mintMatch) {
+      if (!resolveTokenMint(token)) {
+        addTokenMint(token, metrics.address);
+        log.info({ symbol: token, mint: metrics.address }, 'Registered token mint via screener for sell');
+      }
+      return handleConfirmTrade('sell', token, amountUsd || 200, userMsg, history);
+    }
+  }
+
+  // 4. Token not found anywhere
+  const onChainSymbols = walletTokens.map((t: any) => t.symbol).join(', ');
+  const context = `User wants to sell ${token} but does NOT hold it. On-chain wallet tokens: ${onChainSymbols || 'none'}. Internal positions: ${portfolio.positions.filter((p: any) => p.side === 'buy').map((p: any) => p.symbol).join(', ') || 'empty'}`;
+  const text = await generateLLMResponse(userMsg, context, history);
+  return { text, intent: 'sell', cards: [], suggestions: ['portfolio', 'trending'] };
+}
+
+// ─── Sell All Handler ───────────────────────────────────────────────
+
+async function handleSellAll(
+  params: Record<string, any>,
+  userMsg: string,
+  history: LLMMessage[],
+): Promise<ChatResponse> {
+  const filter = (params.filter as string) || 'all';
+  const portfolio = await fetchPortfolio();
+  const walletTokens = portfolio.wallet?.tokens ?? [];
+
+  if (walletTokens.length === 0) {
+    const text = await generateLLMResponse(userMsg, 'User wants to sell all tokens but wallet has no token holdings (only SOL).', history);
+    return { text, intent: 'sell_all', cards: [], suggestions: ['portfolio', 'trending'] };
+  }
+
+  // Build list of tokens to sell with their estimated USD values
+  const tokensToSell: { symbol: string; mint: string; uiAmount: number; estimatedUsd: number; costBasis: number }[] = [];
+
+  for (const wt of walletTokens) {
+    const symbol = wt.symbol ?? wt.mint?.slice(0, 6);
+    const mint = wt.mint;
+
+    // Try to get current price
+    let price = 0;
+    try {
+      const metrics = await getTokenBySymbol(symbol.replace('...', ''));
+      if (metrics) {
+        price = metrics.price;
+        // Register mint for Jupiter
+        if (metrics.address && !resolveTokenMint(symbol)) {
+          addTokenMint(metrics.symbol || symbol, metrics.address);
+        }
+      }
+    } catch { /* price stays 0 */ }
+
+    // If we couldn't find by truncated symbol, try Jupiter price API
+    if (price === 0 && mint) {
+      try {
+        const priceRes = await fetch(`https://lite-api.jup.ag/price/v2?ids=${mint}`);
+        if (priceRes.ok) {
+          const priceData = await priceRes.json() as any;
+          price = parseFloat(priceData?.data?.[mint]?.price ?? '0');
+        }
+      } catch { /* skip */ }
+    }
+
+    const estimatedUsd = wt.uiAmount * price;
+
+    // Find cost basis from internal trade history
+    const trades = portfolio.history?.filter((h: any) =>
+      h.symbol?.toUpperCase() === symbol.toUpperCase() && h.side === 'buy'
+    ) ?? [];
+    const costBasis = trades.reduce((sum: number, t: any) => sum + (t.amountUsd ?? 0), 0);
+
+    // Apply filter
+    if (filter === 'profitable' && costBasis > 0 && estimatedUsd <= costBasis) continue;
+    if (filter === 'losing' && (costBasis === 0 || estimatedUsd > costBasis)) continue;
+
+    // Skip dust (less than $0.01)
+    if (estimatedUsd < 0.01 && price > 0) continue;
+
+    // Register mint for sell
+    if (mint && !resolveTokenMint(symbol)) {
+      addTokenMint(symbol.replace('...', ''), mint);
+    }
+
+    tokensToSell.push({ symbol, mint, uiAmount: wt.uiAmount, estimatedUsd, costBasis });
+  }
+
+  if (tokensToSell.length === 0) {
+    const filterLabel = filter === 'profitable' ? 'profitable' : filter === 'losing' ? 'losing' : '';
+    const text = await generateLLMResponse(userMsg, `No ${filterLabel} tokens found to sell. Wallet tokens: ${walletTokens.map((t: any) => t.symbol).join(', ')}`, history);
+    return { text, intent: 'sell_all', cards: [], suggestions: ['portfolio', 'trending'] };
+  }
+
+  // Execute sells
+  const results: { symbol: string; success: boolean; amountUsd: number; error?: string; txUrl?: string }[] = [];
+
+  for (const token of tokensToSell) {
+    try {
+      const sellAmount = Math.max(token.estimatedUsd, 1); // minimum $1 for the API
+      const tradeRes = await fetch(`http://localhost:${process.env.PORT ?? 3000}/api/v1/trade/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol: token.symbol.replace('...', ''), side: 'sell', amountUsd: Math.min(sellAmount, 10000) }),
+      });
+      const tradeData = await tradeRes.json() as any;
+
+      if (tradeRes.ok) {
+        results.push({ symbol: token.symbol, success: true, amountUsd: sellAmount, txUrl: tradeData.txUrl });
+      } else {
+        results.push({ symbol: token.symbol, success: false, amountUsd: 0, error: tradeData.error ?? 'Failed' });
+      }
+    } catch (e: any) {
+      results.push({ symbol: token.symbol, success: false, amountUsd: 0, error: e.message });
+    }
+  }
+
+  const sold = results.filter(r => r.success);
+  const failed = results.filter(r => !r.success);
+
+  let summary = `Sell ${filter === 'all' ? 'all' : filter} tokens:\n`;
+  if (sold.length > 0) {
+    summary += `SOLD ${sold.length} token(s):\n${sold.map(s => `• ${s.symbol} ~${formatUsd(s.amountUsd)} ✓${s.txUrl ? ` ${s.txUrl}` : ''}`).join('\n')}\n`;
+  }
+  if (failed.length > 0) {
+    summary += `FAILED ${failed.length}: ${failed.map(f => `${f.symbol} (${f.error})`).join(', ')}`;
+  }
+
+  const text = await generateLLMResponse(userMsg, summary, history);
+  return {
+    text,
+    intent: 'sell_all',
+    cards: sold.map(s => ({ type: 'trade_executed' as const, data: { symbol: s.symbol, side: 'sell', txUrl: s.txUrl } })),
+    suggestions: ['portfolio', 'trending'],
+  };
+}
+
+// ─── Perps Trade Handler ────────────────────────────────────────────
+
+async function handlePerpsTradeViaChat(
+  side: string,
+  token: string,
+  amountUsd: number,
+  userMsg: string,
+  history: LLMMessage[],
+): Promise<ChatResponse> {
+  const amount = amountUsd || 200;
+
+  try {
+    const tradeRes = await fetch(`http://localhost:${process.env.PORT ?? 3000}/api/v1/trade/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symbol: token, side, amountUsd: amount, venue: 'hyperliquid' }),
+    });
+    const tradeData = await tradeRes.json() as any;
+
+    if (!tradeRes.ok) {
+      const context = `Perps trade failed for ${side.toUpperCase()} $${amount} of ${token}: ${tradeData.error ?? 'Unknown error'}${tradeData.equity !== undefined ? `. Account equity: $${tradeData.equity}` : ''}`;
+      const text = await generateLLMResponse(userMsg, context, history);
+      return { text, intent: 'trade_perps', cards: [], suggestions: ['portfolio', `${side} ${token} $100`] };
+    }
+
+    const sideLabel = side === 'buy' ? 'LONG' : 'SHORT';
+    const context = `Perps trade EXECUTED on Hyperliquid.\n${sideLabel} $${amount} of ${token} at $${tradeData.trade?.price?.toFixed(2) ?? '?'}\nOrder: ${tradeData.trade?.txHash ?? 'N/A'}\nVenue: Hyperliquid${tradeData.trade?.txHash ? `\nOrder ID: ${tradeData.trade.txHash}` : ''}`;
+    const text = await generateLLMResponse(userMsg, context, history);
+
+    return {
+      text,
+      intent: 'trade_perps',
+      cards: [{ type: 'trade_executed' as const, data: { ...tradeData.trade, venue: 'hyperliquid' } }],
+      suggestions: [`set stop loss ${token} 10%`, 'portfolio', `${side === 'buy' ? 'short' : 'long'} ${token}`],
+      token,
+    };
+  } catch (err) {
+    return {
+      text: 'Could not execute perps trade. Backend might be unavailable.',
+      intent: 'trade_perps', cards: [], suggestions: ['portfolio'],
+    };
+  }
 }
 
 // ─── Limit Order Handler ────────────────────────────────────────────
@@ -615,7 +819,7 @@ Status: ACTIVE`;
 
 // ─── Existing handlers (portfolio, trending, leaderboard, etc.) ─────
 
-async function fetchPortfolio(): Promise<{ positions: any[]; history: any[]; totalInvested: number; totalSold: number }> {
+async function fetchPortfolio(): Promise<{ positions: any[]; history: any[]; totalInvested: number; totalSold: number; wallet?: { tokens: any[]; sol: number; publicKey: string } }> {
   try {
     const res = await fetch(`http://localhost:${process.env.PORT ?? 3000}/api/v1/trade/portfolio`);
     if (!res.ok) return { positions: [], history: [], totalInvested: 0, totalSold: 0 };
@@ -625,6 +829,7 @@ async function fetchPortfolio(): Promise<{ positions: any[]; history: any[]; tot
       history: data.history ?? [],
       totalInvested: data.totalInvested ?? 0,
       totalSold: data.totalSold ?? 0,
+      wallet: data.wallet ?? null,
     };
   } catch { return { positions: [], history: [], totalInvested: 0, totalSold: 0 }; }
 }
@@ -650,24 +855,74 @@ Holdings (aggregated by token):`;
 }
 
 async function handlePortfolio(userMsg: string, history: LLMMessage[]): Promise<ChatResponse> {
-  const portfolio = await fetchPortfolio();
+  // Fetch full portfolio including on-chain wallets and perps
+  let fullData: any = {};
+  try {
+    const res = await fetch(`http://localhost:${process.env.PORT ?? 3000}/api/v1/trade/portfolio`);
+    if (res.ok) fullData = await res.json();
+  } catch {}
 
-  if (portfolio.positions.length === 0 && portfolio.history.length === 0) {
+  const positions = fullData.positions ?? [];
+  const historyItems = fullData.history ?? [];
+  const wallet = fullData.wallet ?? null;
+  const evmWallet = fullData.evmWallet ?? null;
+  const hyperliquid = fullData.hyperliquid ?? null;
+  const hip3 = fullData.hip3 ?? null;
+
+  const hasWalletData = wallet || evmWallet || hyperliquid;
+  const hasTradeData = positions.length > 0 || historyItems.length > 0;
+
+  if (!hasWalletData && !hasTradeData) {
     const text = await generateLLMResponse(userMsg, 'Portfolio is empty. User has no positions yet.', history);
     return { text, intent: 'portfolio', cards: [], suggestions: ['trending', 'buy SOL $200', 'screen ETH'] };
   }
 
-  const context = portfolioToContext(portfolio);
+  // Build context for LLM
+  const n = (v: any) => parseFloat(v ?? '0') || 0;
+  let context = 'Portfolio Summary:\n';
+  if (wallet) {
+    context += `\nSolana Wallet (${wallet.publicKey?.slice(0, 6)}...):\n`;
+    context += `  SOL: ${n(wallet.sol).toFixed(4)}\n`;
+    for (const t of (wallet.tokens ?? [])) {
+      const amt = t.uiAmount ?? t.amount;
+      context += `  ${t.symbol || t.mint?.slice(0, 8) || '?'}: ${amt}\n`;
+    }
+  }
+  if (evmWallet) {
+    context += `\nEVM Wallet (${evmWallet.address?.slice(0, 6)}...):\n`;
+    const chains = evmWallet.chains ?? {};
+    for (const [chain, balances] of Object.entries(chains)) {
+      for (const [token, amount] of Object.entries(balances as any)) {
+        const val = n(amount);
+        if (val > 0.00001) context += `  ${token.toUpperCase()} (${chain}): ${val.toFixed(6)}\n`;
+      }
+    }
+  }
+  if (hyperliquid) {
+    context += `\nHyperliquid Perps:\n  Equity: $${hyperliquid.equity}, Available: $${hyperliquid.available}\n`;
+    for (const p of (hyperliquid.positions ?? [])) {
+      const sz = n(p.size ?? p.szi);
+      context += `  ${p.coin} ${sz > 0 ? 'LONG' : 'SHORT'} ${Math.abs(sz)} @ $${p.entryPx} (PnL: $${n(p.unrealizedPnl).toFixed(2)})\n`;
+    }
+  }
+  if (positions.length > 0) {
+    context += `\nSpot Holdings: ${positions.length} tokens\n`;
+    for (const p of positions) {
+      context += `  ${p.symbol}: ${n(p.amount).toFixed(4)} @ $${n(p.price).toFixed(4)}\n`;
+    }
+  }
+
   const text = await generateLLMResponse(userMsg, context, history);
-  const holdingSymbols = [...new Set(portfolio.positions.filter((p: any) => p.side === 'buy').map((p: any) => p.symbol))];
 
   return {
     text, intent: 'portfolio',
-    cards: [{ type: 'portfolio', data: { positions: portfolio.positions, history: portfolio.history, totalInvested: portfolio.totalInvested, totalSold: portfolio.totalSold } }],
-    suggestions: [
-      ...holdingSymbols.slice(0, 2).map((s: string) => `set stop loss ${s}`),
-      'trending',
-    ],
+    cards: [{ type: 'portfolio', data: {
+      positions, history: historyItems,
+      totalInvested: fullData.totalInvested ?? 0,
+      totalSold: fullData.totalSold ?? 0,
+      wallet, evmWallet, hyperliquid, hip3,
+    } }],
+    suggestions: ['trending', 'long ETH $100', 'what\'s hot?'],
   };
 }
 
@@ -684,6 +939,103 @@ async function handleTrending(userMsg: string, history: LLMMessage[]): Promise<C
     text, intent: 'trending',
     cards: [{ type: 'trending', data: tokens }],
     suggestions: tokens.slice(0, 3).map(t => `screen ${t.symbol}`),
+  };
+}
+
+async function handleBatchBuyTrending(
+  params: Record<string, unknown>,
+  userMsg: string,
+  history: LLMMessage[],
+): Promise<ChatResponse> {
+  const chainInput = ((params.chain as string) || 'solana').toLowerCase();
+  const amountPerToken = (params.amount_per_token as number) || 50;
+  const maxTokens = (params.max_tokens as number) || 5;
+  const minLiquidity = (params.min_liquidity as number) || 20_000;
+
+  const tokens = await fetchTrending();
+  if (tokens.length === 0) {
+    return { text: 'Could not fetch trending tokens right now.', intent: 'batch_buy_trending', cards: [], suggestions: ['trending'] };
+  }
+
+  // Support multiple chains (comma-separated)
+  const chainAliases: Record<string, string[]> = {
+    solana: ['solana', 'sol'],
+    base: ['base'],
+    ethereum: ['ethereum', 'eth'],
+    arbitrum: ['arbitrum', 'arb'],
+  };
+  const requestedChains = chainInput.split(',').map(c => c.trim());
+  const validChains = requestedChains.flatMap(c => chainAliases[c] || [c]);
+  const filtered = tokens.filter(t =>
+    validChains.includes((t.chain || '').toLowerCase()) &&
+    t.liquidity >= minLiquidity &&
+    t.volume24h > 10_000
+  ).slice(0, maxTokens);
+
+  if (filtered.length === 0) {
+    const context = `No trending tokens found on ${chainInput} with liquidity above $${minLiquidity}. Try a different chain or lower the liquidity threshold.`;
+    const text = await generateLLMResponse(userMsg, context, history);
+    return { text, intent: 'batch_buy_trending', cards: [], suggestions: ['trending', 'recommend'] };
+  }
+
+  // Execute trades for each token
+  const results: Array<{ symbol: string; success: boolean; txUrl?: string; error?: string; amount: number }> = [];
+
+  for (const token of filtered) {
+    try {
+      const tradeRes = await fetch(`http://localhost:${process.env.PORT ?? 3000}/api/v1/trade/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol: token.symbol, side: 'buy', amountUsd: amountPerToken }),
+      });
+      const tradeData = await tradeRes.json() as any;
+
+      if (tradeRes.ok) {
+        results.push({
+          symbol: token.symbol,
+          success: true,
+          txUrl: tradeData.txUrl,
+          amount: amountPerToken,
+        });
+      } else {
+        results.push({
+          symbol: token.symbol,
+          success: false,
+          error: tradeData.error || 'Trade failed',
+          amount: amountPerToken,
+        });
+      }
+    } catch (err) {
+      results.push({
+        symbol: token.symbol,
+        success: false,
+        error: err instanceof Error ? err.message : String(err),
+        amount: amountPerToken,
+      });
+    }
+  }
+
+  const successCount = results.filter(r => r.success).length;
+  const failCount = results.filter(r => !r.success).length;
+  const totalSpent = successCount * amountPerToken;
+
+  const context = `Batch trade results on ${chainInput}:\n` +
+    `Attempted: ${results.length} tokens | Success: ${successCount} | Failed: ${failCount}\n` +
+    `Total spent: $${totalSpent}\n\n` +
+    results.map(r => {
+      if (r.success) {
+        return `✅ ${r.symbol}: Bought $${r.amount}${r.txUrl ? ` — ${r.txUrl}` : ''}`;
+      }
+      return `❌ ${r.symbol}: Failed — ${r.error}`;
+    }).join('\n');
+
+  const text = await generateLLMResponse(userMsg, context, history);
+
+  return {
+    text,
+    intent: 'batch_buy_trending',
+    cards: [{ type: 'batch_trade_results' as any, data: { results, chain: chainInput, totalSpent, successCount, failCount } }],
+    suggestions: ['portfolio', 'trending', 'set stop loss 10%'],
   };
 }
 
@@ -729,19 +1081,21 @@ async function handleRecommend(userMsg: string, history: LLMMessage[]): Promise<
   };
 }
 
-async function handleLeaderboard(timeframe: string | undefined, userMsg: string, history: LLMMessage[]): Promise<ChatResponse> {
+async function handleLeaderboard(timeframe: string | undefined, userMsg: string, history: LLMMessage[], source?: string): Promise<ChatResponse> {
   const tf = (timeframe === '30d' ? '30d' : '7d') as '7d' | '30d';
-  const traders = await fetchTopTraders(tf, 'pnl_7d');
+  const src = (['solana', 'hyperliquid', 'bnb'].includes(source ?? '') ? source : 'solana') as 'solana' | 'hyperliquid' | 'bnb';
+  const traders = await fetchTopTraders(tf, 'pnl_7d', src);
   if (traders.length === 0) {
     return { text: 'Could not load the leaderboard right now. Try again shortly.', intent: 'leaderboard', cards: [], suggestions: ['trending'] };
   }
 
+  const sourceLabel = src === 'hyperliquid' ? 'Hyperliquid' : src === 'bnb' ? 'BNB Chain' : 'Solana';
   const top = traders.slice(0, 10);
-  const context = `Top 10 Solana traders (${tf}) from GMGN leaderboard:\n` +
+  const context = `Top 10 ${sourceLabel} traders (${tf}):\n` +
     top.map((t, i) => {
       const addr = t.walletAddress;
       const label = t.name || t.twitterUsername || `${addr.slice(0, 6)}...${addr.slice(-4)}`;
-      return `${i + 1}. ${label} — PnL $${t.realizedProfit7d.toLocaleString(undefined, { maximumFractionDigits: 0 })} | WR ${(t.winRate7d * 100).toFixed(0)}% | ${t.buys7d}B/${t.sells7d}S | Tags: ${t.tags.join(',')}`;
+      return `${i + 1}. ${label} — PnL $${t.realizedProfit7d.toLocaleString(undefined, { maximumFractionDigits: 0 })} | ROI ${t.winRate7d.toFixed(0)}% | ${t.buys7d}B/${t.sells7d}S`;
     }).join('\n');
 
   const text = await generateLLMResponse(userMsg, context, history);
@@ -751,6 +1105,8 @@ async function handleLeaderboard(timeframe: string | undefined, userMsg: string,
     cards: [{
       type: 'leaderboard',
       data: {
+        source: src,
+        sourceLabel,
         traders: top.map((t, i) => ({
           rank: i + 1,
           walletAddress: t.walletAddress,
@@ -782,7 +1138,7 @@ async function handleKOL(userMsg: string, history: LLMMessage[]): Promise<ChatRe
   const context = `Top KOLs (Key Opinion Leaders) on Solana:\n` +
     top.map((t, i) => {
       const name = t.name || t.twitterUsername || `${t.walletAddress.slice(0, 6)}...`;
-      return `${i + 1}. @${t.twitterUsername || '?'} (${name}) — PnL $${t.realizedProfit7d.toLocaleString(undefined, { maximumFractionDigits: 0 })} | WR ${(t.winRate7d * 100).toFixed(0)}% | ${t.buys7d} buys | 5x+ trades: ${t.trades5xPlus}`;
+      return `${i + 1}. @${t.twitterUsername || '?'} (${name}) — PnL $${t.realizedProfit7d.toLocaleString(undefined, { maximumFractionDigits: 0 })} | ROI ${t.winRate7d.toFixed(0)}% | ${t.buys7d} buys | 5x+ trades: ${t.trades5xPlus}`;
     }).join('\n');
 
   const text = await generateLLMResponse(userMsg, context, history);
@@ -1294,6 +1650,70 @@ export async function processChat(message: string, conversationId?: string): Pro
       break;
     }
 
+    case 'sell_all': {
+      resp = await handleSellAll(params, message, history);
+      break;
+    }
+
+    case 'swap_hype_to_usdc': {
+      try {
+        const swapRes = await fetch(`http://localhost:${process.env.PORT ?? 3000}/api/v1/trade/spot/sell-hype`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ amount: params.amount as number || undefined }),
+        });
+        const swapData = await swapRes.json() as any;
+
+        if (!swapRes.ok) {
+          const context = `HYPE→USDC spot swap failed: ${swapData.error ?? 'Unknown error'}`;
+          const text = await generateLLMResponse(message, context, history);
+          resp = { text, intent: 'swap_hype_to_usdc', cards: [], suggestions: ['portfolio', 'transfer hype to l1'] };
+        } else {
+          const context = `Spot swap completed on Hyperliquid!\nSold ${swapData.amountHype} HYPE → $${swapData.usdcReceived} USDC\nOrder: ${swapData.txHash}\nThe USDC is now available as perps collateral.`;
+          const text = await generateLLMResponse(message, context, history);
+          resp = { text, intent: 'swap_hype_to_usdc', cards: [{ type: 'trade_executed' as const, data: { symbol: 'HYPE', side: 'sell', txHash: swapData.txHash } }], suggestions: ['buy AAPL $10', 'portfolio'] };
+        }
+      } catch {
+        resp = { text: 'Could not swap HYPE to USDC. Backend might be unavailable.', intent: 'swap_hype_to_usdc', cards: [], suggestions: ['portfolio'] };
+      }
+      break;
+    }
+
+    case 'transfer_hype_to_l1': {
+      try {
+        const transferRes = await fetch(`http://localhost:${process.env.PORT ?? 3000}/api/v1/trade/bridge/hype-to-l1`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ amount: params.amount as string || undefined }),
+        });
+        const transferData = await transferRes.json() as any;
+
+        if (!transferRes.ok) {
+          const context = `HYPE transfer from HyperEVM to Hyperliquid L1 failed: ${transferData.error ?? 'Unknown error'}`;
+          const text = await generateLLMResponse(message, context, history);
+          resp = { text, intent: 'transfer_hype_to_l1', cards: [], suggestions: ['portfolio', 'buy AAPL $50'] };
+        } else {
+          const context = `HYPE successfully transferred from HyperEVM to Hyperliquid L1!\nTx: ${transferData.txHash}\nThe HYPE should appear in your Hyperliquid L1 account shortly. Note: Hyperliquid perps use USDC as collateral, not HYPE. You may need to swap HYPE→USDC on HL to use for perps margin.`;
+          const text = await generateLLMResponse(message, context, history);
+          resp = { text, intent: 'transfer_hype_to_l1', cards: [{ type: 'trade_executed' as const, data: { symbol: 'HYPE', side: 'transfer', txHash: transferData.txHash } }], suggestions: ['portfolio', 'buy AAPL $50'] };
+        }
+      } catch {
+        resp = { text: 'Could not transfer HYPE. Backend might be unavailable.', intent: 'transfer_hype_to_l1', cards: [], suggestions: ['portfolio'] };
+      }
+      break;
+    }
+
+    case 'trade_perps': {
+      const side = (params.side as string) || 'buy';
+      const t = (params.token as string)?.toUpperCase() || token;
+      if (!t) {
+        resp = { text: 'Which asset? Try "long ETH $100", "short BTC $200", or trade US stocks like "long TSLA $50". Crypto perps and US stock perps (via HIP-3) are both available.', intent: 'trade_perps', cards: [], suggestions: ['long ETH $100', 'long TSLA $50', 'short NVDA $100', 'long SOL $50'] };
+      } else {
+        resp = await handlePerpsTradeViaChat(side, t, params.amount_usd as number, message, history);
+      }
+      break;
+    }
+
     case 'confirm_trade': {
       const side = (params.side as string) || 'buy';
       const t = (params.token as string)?.toUpperCase() || token;
@@ -1370,9 +1790,18 @@ export async function processChat(message: string, conversationId?: string): Pro
       resp = await handleRecommend(message, history);
       break;
 
-    case 'get_leaderboard':
-      resp = await handleLeaderboard(params.timeframe as string, message, history);
+    case 'get_leaderboard': {
+      // Detect chain/source from message text
+      const lowerMsg = message.toLowerCase();
+      let leaderboardSource = params.source as string || '';
+      if (!leaderboardSource) {
+        if (lowerMsg.includes('hyperliquid') || lowerMsg.includes('hl') || lowerMsg.includes('perp')) leaderboardSource = 'hyperliquid';
+        else if (lowerMsg.includes('bnb') || lowerMsg.includes('bsc') || lowerMsg.includes('binance')) leaderboardSource = 'bnb';
+        else leaderboardSource = 'solana';
+      }
+      resp = await handleLeaderboard(params.timeframe as string, message, history, leaderboardSource);
       break;
+    }
 
     case 'get_kol_wallets':
       resp = await handleKOL(message, history);
@@ -1406,6 +1835,10 @@ export async function processChat(message: string, conversationId?: string): Pro
 
     case 'smart_discovery':
       resp = await handleSmartDiscovery(params, message, history);
+      break;
+
+    case 'batch_buy_trending':
+      resp = await handleBatchBuyTrending(params, message, history);
       break;
 
     case 'show_help':
@@ -1459,11 +1892,21 @@ export async function chatRoutes(app: FastifyInstance) {
       };
     }
 
-    const response = await processChat(guard.sanitized.trim(), conversationId);
-    if (guard.flags.length > 0) {
-      (response as any)._guard = { flags: guard.flags, severity: guard.severity };
+    try {
+      const response = await processChat(guard.sanitized.trim(), conversationId);
+      if (guard.flags.length > 0) {
+        (response as any)._guard = { flags: guard.flags, severity: guard.severity };
+      }
+      return response;
+    } catch (err) {
+      log.error({ err }, 'Chat processing error');
+      return {
+        text: 'Something went wrong processing your request. The action may still have been executed — check your portfolio.',
+        intent: 'error',
+        cards: [],
+        suggestions: ['portfolio', 'trending'],
+      };
     }
-    return response;
   });
 
   app.post<{

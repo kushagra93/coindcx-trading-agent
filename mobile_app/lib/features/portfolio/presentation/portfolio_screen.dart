@@ -171,6 +171,139 @@ class PortfolioScreen extends ConsumerWidget {
           const SizedBox(height: CoinDCXSpacing.lg),
         ],
 
+        // EVM Wallet balances
+        if (portfolio.evmWallet != null) ...[
+          Row(
+            children: [
+              Text('EVM Wallet', style: CoinDCXTypography.heading3.copyWith(color: colors.generalForegroundPrimary)),
+              const SizedBox(width: CoinDCXSpacing.xs),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF627EEA).withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(CoinDCXSpacing.radiusFull),
+                ),
+                child: Text('MULTI-CHAIN', style: CoinDCXTypography.caption.copyWith(
+                  color: const Color(0xFF627EEA), fontSize: 8, fontWeight: FontWeight.w700)),
+              ),
+              const Spacer(),
+              Text(
+                '${portfolio.evmWallet!.address.substring(0, 6)}...${portfolio.evmWallet!.address.substring(portfolio.evmWallet!.address.length - 4)}',
+                style: CoinDCXTypography.caption.copyWith(color: colors.actionBackgroundPrimary, fontSize: 10),
+              ),
+            ],
+          ),
+          const SizedBox(height: CoinDCXSpacing.sm),
+          ...portfolio.evmWallet!.chains.entries.map((e) {
+            final chain = e.key;
+            final bal = e.value;
+            final ethVal = double.tryParse(bal.eth) ?? 0;
+            final usdcVal = double.tryParse(bal.usdc) ?? 0;
+            final hypeVal = double.tryParse(bal.hype) ?? 0;
+            return Column(
+              children: [
+                if (ethVal > 0) _buildWalletBalanceRow('ETH ($chain)', ethVal, null, colors),
+                if (usdcVal > 0) _buildWalletBalanceRow('USDC ($chain)', usdcVal, null, colors),
+                if (hypeVal > 0) _buildWalletBalanceRow('HYPE ($chain)', hypeVal, null, colors),
+              ],
+            );
+          }),
+          const SizedBox(height: CoinDCXSpacing.lg),
+        ],
+
+        // Hyperliquid Perps Account
+        if (portfolio.hyperliquid != null) ...[
+          Row(
+            children: [
+              Text('Hyperliquid', style: CoinDCXTypography.heading3.copyWith(color: colors.generalForegroundPrimary)),
+              const SizedBox(width: CoinDCXSpacing.xs),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF50E3C2).withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(CoinDCXSpacing.radiusFull),
+                ),
+                child: Text(
+                  portfolio.hyperliquid!.mainnet ? 'MAINNET' : 'TESTNET',
+                  style: CoinDCXTypography.caption.copyWith(
+                    color: const Color(0xFF50E3C2), fontSize: 8, fontWeight: FontWeight.w700),
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '${portfolio.hyperliquid!.address.substring(0, 6)}...${portfolio.hyperliquid!.address.substring(portfolio.hyperliquid!.address.length - 4)}',
+                style: CoinDCXTypography.caption.copyWith(color: colors.actionBackgroundPrimary, fontSize: 10),
+              ),
+            ],
+          ),
+          const SizedBox(height: CoinDCXSpacing.sm),
+          Container(
+            padding: const EdgeInsets.all(CoinDCXSpacing.md),
+            decoration: BoxDecoration(
+              color: colors.generalBackgroundBgL2,
+              borderRadius: BorderRadius.circular(CoinDCXSpacing.radiusMd),
+              border: Border.all(color: const Color(0xFF50E3C2).withValues(alpha: 0.2)),
+            ),
+            child: Column(
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    _hlStatChip('Equity', '\$${_formatHlAmount(portfolio.hyperliquid!.equity)}', const Color(0xFF50E3C2), colors),
+                    _hlStatChip('Available', '\$${_formatHlAmount(portfolio.hyperliquid!.available)}', colors.actionBackgroundPrimary, colors),
+                    _hlStatChip('Positions', '${portfolio.hyperliquid!.positions.length}', colors.generalForegroundSecondary, colors),
+                  ],
+                ),
+                if (portfolio.hyperliquid!.positions.isNotEmpty) ...[
+                  const SizedBox(height: CoinDCXSpacing.sm),
+                  ...portfolio.hyperliquid!.positions.map((pos) => Container(
+                    margin: const EdgeInsets.only(bottom: 2),
+                    padding: const EdgeInsets.symmetric(horizontal: CoinDCXSpacing.sm, vertical: CoinDCXSpacing.xs),
+                    decoration: BoxDecoration(
+                      color: colors.generalBackgroundBgL1,
+                      borderRadius: BorderRadius.circular(CoinDCXSpacing.radiusSm),
+                    ),
+                    child: Row(
+                      children: [
+                        Text(pos.coin, style: CoinDCXTypography.bodyLarge.copyWith(color: colors.generalForegroundPrimary, fontSize: 13)),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: (pos.size > 0 ? colors.positiveBackgroundPrimary : colors.negativeBackgroundPrimary).withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(CoinDCXSpacing.radiusFull),
+                          ),
+                          child: Text(
+                            pos.size > 0 ? 'LONG' : 'SHORT',
+                            style: CoinDCXTypography.caption.copyWith(
+                              color: pos.size > 0 ? colors.positiveBackgroundPrimary : colors.negativeBackgroundPrimary,
+                              fontSize: 8, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        const Spacer(),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text('${pos.size.abs()} @ \$${pos.entryPrice.toStringAsFixed(2)}',
+                              style: CoinDCXTypography.caption.copyWith(color: colors.generalForegroundSecondary, fontSize: 10)),
+                            Text(
+                              '${pos.unrealizedPnl >= 0 ? '+' : ''}\$${pos.unrealizedPnl.toStringAsFixed(2)}',
+                              style: CoinDCXTypography.numberSm.copyWith(
+                                color: pos.unrealizedPnl >= 0 ? colors.positiveBackgroundPrimary : colors.negativeBackgroundPrimary,
+                                fontSize: 11),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  )),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: CoinDCXSpacing.lg),
+        ],
+
         // Holdings
         if (portfolio.holdings.isNotEmpty) ...[
           Row(
@@ -433,6 +566,22 @@ class PortfolioScreen extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  Widget _hlStatChip(String label, String value, Color accent, CoinDCXColorScheme colors) {
+    return Column(
+      children: [
+        Text(value, style: CoinDCXTypography.numberSm.copyWith(color: accent, fontSize: 14, fontWeight: FontWeight.w700)),
+        Text(label, style: CoinDCXTypography.caption.copyWith(color: colors.generalForegroundTertiary, fontSize: 10)),
+      ],
+    );
+  }
+
+  String _formatHlAmount(String amount) {
+    final val = double.tryParse(amount) ?? 0;
+    if (val >= 1000000) return '${(val / 1000000).toStringAsFixed(2)}M';
+    if (val >= 1000) return '${(val / 1000).toStringAsFixed(2)}K';
+    return val.toStringAsFixed(2);
   }
 
   String _formatAmount(double amount) {

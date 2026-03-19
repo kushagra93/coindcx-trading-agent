@@ -345,12 +345,96 @@ class WalletInfo {
   }
 }
 
+class EvmChainBalance {
+  final String eth;
+  final String usdc;
+  final String hype;
+
+  const EvmChainBalance({required this.eth, required this.usdc, this.hype = '0'});
+
+  factory EvmChainBalance.fromJson(Map<String, dynamic> json) {
+    return EvmChainBalance(
+      eth: json['eth']?.toString() ?? '0',
+      usdc: json['usdc']?.toString() ?? '0',
+      hype: json['hype']?.toString() ?? '0',
+    );
+  }
+}
+
+class EvmWalletInfo {
+  final String address;
+  final Map<String, EvmChainBalance> chains;
+
+  const EvmWalletInfo({required this.address, required this.chains});
+
+  factory EvmWalletInfo.fromJson(Map<String, dynamic> json) {
+    final chainsJson = json['chains'] as Map<String, dynamic>? ?? {};
+    final chains = chainsJson.map((k, v) =>
+      MapEntry(k, EvmChainBalance.fromJson(v as Map<String, dynamic>)));
+    return EvmWalletInfo(address: json['address'] as String? ?? '', chains: chains);
+  }
+}
+
+class HyperliquidPosition {
+  final String coin;
+  final double size;
+  final double entryPrice;
+  final double unrealizedPnl;
+
+  const HyperliquidPosition({
+    required this.coin,
+    required this.size,
+    required this.entryPrice,
+    required this.unrealizedPnl,
+  });
+
+  factory HyperliquidPosition.fromJson(Map<String, dynamic> json) {
+    return HyperliquidPosition(
+      coin: json['coin'] as String? ?? '',
+      size: double.tryParse(json['size']?.toString() ?? '') ?? 0,
+      entryPrice: double.tryParse((json['entryPx'] ?? json['entryPrice'])?.toString() ?? '') ?? 0,
+      unrealizedPnl: double.tryParse(json['unrealizedPnl']?.toString() ?? '') ?? 0,
+    );
+  }
+}
+
+class HyperliquidAccount {
+  final String address;
+  final bool mainnet;
+  final String equity;
+  final String available;
+  final List<HyperliquidPosition> positions;
+
+  const HyperliquidAccount({
+    required this.address,
+    required this.mainnet,
+    required this.equity,
+    required this.available,
+    required this.positions,
+  });
+
+  factory HyperliquidAccount.fromJson(Map<String, dynamic> json) {
+    final positions = (json['positions'] as List<dynamic>?)
+        ?.map((p) => HyperliquidPosition.fromJson(p as Map<String, dynamic>))
+        .toList() ?? [];
+    return HyperliquidAccount(
+      address: json['address'] as String? ?? '',
+      mainnet: json['mainnet'] as bool? ?? false,
+      equity: json['equity']?.toString() ?? '0',
+      available: json['available']?.toString() ?? '0',
+      positions: positions,
+    );
+  }
+}
+
 class PortfolioData {
   final List<TradeRecord> holdings;
   final List<TradeRecord> history;
   final double totalInvested;
   final double totalSold;
   final WalletInfo? wallet;
+  final EvmWalletInfo? evmWallet;
+  final HyperliquidAccount? hyperliquid;
 
   const PortfolioData({
     required this.holdings,
@@ -358,6 +442,8 @@ class PortfolioData {
     required this.totalInvested,
     required this.totalSold,
     this.wallet,
+    this.evmWallet,
+    this.hyperliquid,
   });
 
   factory PortfolioData.fromJson(Map<String, dynamic> json) {
@@ -368,12 +454,16 @@ class PortfolioData {
         ?.map((t) => TradeRecord.fromJson(t as Map<String, dynamic>))
         .toList() ?? [];
     final walletJson = json['wallet'] as Map<String, dynamic>?;
+    final evmJson = json['evmWallet'] as Map<String, dynamic>?;
+    final hlJson = json['hyperliquid'] as Map<String, dynamic>?;
     return PortfolioData(
       holdings: holdings,
       history: history,
       totalInvested: (json['totalInvested'] as num?)?.toDouble() ?? 0,
       totalSold: (json['totalSold'] as num?)?.toDouble() ?? 0,
       wallet: walletJson != null ? WalletInfo.fromJson(walletJson) : null,
+      evmWallet: evmJson != null ? EvmWalletInfo.fromJson(evmJson) : null,
+      hyperliquid: hlJson != null ? HyperliquidAccount.fromJson(hlJson) : null,
     );
   }
 }

@@ -5,6 +5,7 @@ import 'core/theme/app_theme.dart';
 import 'core/api/models.dart';
 import 'app_shell.dart';
 import 'features/token_detail/presentation/token_detail_screen.dart';
+import 'features/smart_trades/presentation/smart_trades_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -39,6 +40,10 @@ class TradingAgentApp extends StatelessWidget {
               final token = settings.arguments as TokenMetrics;
               return MaterialPageRoute(
                 builder: (_) => TokenDetailScreen(token: token),
+              );
+            case '/smart-trades':
+              return MaterialPageRoute(
+                builder: (_) => const SmartTradesScreen(),
               );
             default:
               return MaterialPageRoute(builder: (_) => const AppShell());

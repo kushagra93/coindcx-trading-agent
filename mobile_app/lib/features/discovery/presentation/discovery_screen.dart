@@ -20,6 +20,7 @@ class _DiscoveryScreenState extends ConsumerState<DiscoveryScreen> {
   String _activeFilter = '1D';
   bool _showMcap = true;
   String _activeCategory = 'Gainers'; // 'Gainers' or 'New Pairs'
+  String _selectedChain = 'All'; // 'All', 'solana', 'base', 'ethereum', 'arbitrum', 'hyperliquid'
 
   @override
   void dispose() {
@@ -54,7 +55,11 @@ class _DiscoveryScreenState extends ConsumerState<DiscoveryScreen> {
   }
 
   List<TokenMetrics> _sortedTokens(List<TokenMetrics> tokens) {
-    final sorted = List<TokenMetrics>.from(tokens);
+    var filtered = List<TokenMetrics>.from(tokens);
+    if (_selectedChain != 'All') {
+      filtered = filtered.where((t) => t.chain.toLowerCase() == _selectedChain.toLowerCase()).toList();
+    }
+    final sorted = filtered;
     if (_activeCategory == 'New Pairs') {
       sorted.sort((a, b) => (a.pairAgeHours ?? 999999).compareTo(b.pairAgeHours ?? 999999));
     } else {
@@ -142,6 +147,39 @@ class _DiscoveryScreenState extends ConsumerState<DiscoveryScreen> {
                   child: Icon(Icons.refresh_rounded, color: colors.generalForegroundSecondary, size: 22),
                 ),
               ],
+            ),
+          ),
+        ),
+
+        // Chain filter pills
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(CoinDCXSpacing.md, CoinDCXSpacing.sm, CoinDCXSpacing.md, 0),
+            child: SizedBox(
+              height: 32,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                children: [
+                  _buildChainPill('All', null, colors),
+                  const SizedBox(width: 6),
+                  _buildChainPill('Solana', 'solana', colors),
+                  const SizedBox(width: 6),
+                  _buildChainPill('Base', 'base', colors),
+                  const SizedBox(width: 6),
+                  _buildChainPill('BSC', 'bsc', colors),
+                  const SizedBox(width: 6),
+                  _buildChainPill('Ethereum', 'ethereum', colors),
+                  const SizedBox(width: 6),
+                  _buildChainPill('Arbitrum', 'arbitrum', colors),
+                  const SizedBox(width: 6),
+                  _buildChainPill('HyperEVM', 'hyperliquid', colors),
+                  const SizedBox(width: 6),
+                  _buildChainPill('Monad', 'monad', colors),
+                  const SizedBox(width: 6),
+                  _buildChainPill('MegaETH', 'megaeth', colors),
+                ],
+              ),
             ),
           ),
         ),
@@ -346,6 +384,20 @@ class _DiscoveryScreenState extends ConsumerState<DiscoveryScreen> {
                           child: Text(age, style: CoinDCXTypography.caption.copyWith(color: colors.generalForegroundTertiary, fontSize: 8)),
                         ),
                       ],
+                      if (token.chain != 'solana') ...[
+                        const SizedBox(width: 4),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: _chainColor(token.chain).withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                          child: Text(
+                            _chainShort(token.chain),
+                            style: CoinDCXTypography.caption.copyWith(color: _chainColor(token.chain), fontSize: 7, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
                       if (token.boosts != null && token.boosts! > 0) ...[
                         const SizedBox(width: 4),
                         Icon(Icons.bolt_rounded, size: 12, color: colors.alertBackgroundPrimary),
@@ -442,6 +494,30 @@ class _DiscoveryScreenState extends ConsumerState<DiscoveryScreen> {
         token.symbol.isNotEmpty ? token.symbol[0].toUpperCase() : '?',
         style: CoinDCXTypography.buttonSm.copyWith(color: colors.actionBackgroundPrimary, fontSize: size * 0.38, fontWeight: FontWeight.w700),
       )),
+    );
+  }
+
+  Widget _buildChainPill(String label, String? chainValue, CoinDCXColorScheme colors) {
+    final active = (chainValue == null && _selectedChain == 'All') || _selectedChain == chainValue;
+    return GestureDetector(
+      onTap: () => setState(() => _selectedChain = chainValue ?? 'All'),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: active ? colors.actionBackgroundPrimary.withValues(alpha: 0.2) : Colors.transparent,
+          borderRadius: BorderRadius.circular(CoinDCXSpacing.radiusFull),
+          border: Border.all(
+            color: active ? colors.actionBackgroundPrimary : colors.generalStrokeL2,
+          ),
+        ),
+        child: Text(
+          label,
+          style: CoinDCXTypography.buttonSm.copyWith(
+            color: active ? colors.actionBackgroundPrimary : colors.generalForegroundTertiary,
+            fontSize: 11,
+          ),
+        ),
+      ),
     );
   }
 
@@ -653,5 +729,30 @@ class _DiscoveryScreenState extends ConsumerState<DiscoveryScreen> {
     final months = days ~/ 30;
     if (months < 12) return '${months}mo';
     return '${days ~/ 365}y';
+  }
+
+  String _chainShort(String chain) {
+    switch (chain.toLowerCase()) {
+      case 'base': return 'BASE';
+      case 'ethereum': return 'ETH';
+      case 'arbitrum': return 'ARB';
+      case 'polygon': return 'POLY';
+      case 'hyperliquid': return 'HL';
+      default: return chain.toUpperCase().substring(0, chain.length.clamp(0, 4));
+    }
+  }
+
+  Color _chainColor(String chain) {
+    switch (chain.toLowerCase()) {
+      case 'base': return const Color(0xFF0052FF);
+      case 'ethereum': return const Color(0xFF627EEA);
+      case 'arbitrum': return const Color(0xFF28A0F0);
+      case 'polygon': return const Color(0xFF8247E5);
+      case 'hyperliquid': return const Color(0xFF50E3C2);
+      case 'bsc': return const Color(0xFFF0B90B);
+      case 'monad': return const Color(0xFF836EF9);
+      case 'megaeth': return const Color(0xFFFF3366);
+      default: return const Color(0xFF9CA3AF);
+    }
   }
 }

@@ -61,6 +61,7 @@ export interface AppConfig {
     wsUrl: string;
     alchemyApiKey: string;
     defaultChainId: number;
+    privateKey: string;
   };
 
   hyperliquid: {
@@ -168,6 +169,7 @@ export function loadConfig(): AppConfig {
       wsUrl: envOrDefault('EVM_WS_URL', ''),
       alchemyApiKey: envOrDefault('ALCHEMY_API_KEY', ''),
       defaultChainId: parseInt(envOrDefault('DEFAULT_EVM_CHAIN_ID', '137')),
+      privateKey: envOrDefault('EVM_PRIVATE_KEY', ''),
     },
 
     hyperliquid: {

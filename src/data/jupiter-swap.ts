@@ -145,13 +145,28 @@ export function addTokenMint(symbol: string, mint: string) {
   WELL_KNOWN_MINTS[symbol.trim().toUpperCase()] = mint;
 }
 
-const SIX_DECIMAL_MINTS = new Set([
-  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // USDC
-  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', // USDT
-]);
+const KNOWN_DECIMALS: Record<string, number> = {
+  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v': 6, // USDC
+  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB': 6, // USDT
+};
 
-function getDecimalsForMint(mint: string): number {
-  if (SIX_DECIMAL_MINTS.has(mint)) return 6;
+async function getDecimalsForMint(mint: string): Promise<number> {
+  if (KNOWN_DECIMALS[mint] !== undefined) return KNOWN_DECIMALS[mint];
+  // Look up on-chain decimals from our wallet's token accounts
+  try {
+    const conn = getConnection();
+    const mintPk = new PublicKey(mint);
+    const info = await conn.getParsedAccountInfo(mintPk);
+    const data = (info.value?.data as any)?.parsed?.info;
+    if (data?.decimals !== undefined) {
+      const dec = data.decimals as number;
+      KNOWN_DECIMALS[mint] = dec;
+      log.info({ mint: mint.slice(0, 8), decimals: dec }, 'Resolved token decimals on-chain');
+      return dec;
+    }
+  } catch (e) {
+    log.warn({ mint: mint.slice(0, 8) }, 'Could not fetch decimals, defaulting to 9');
+  }
   return 9;
 }
 
@@ -320,7 +335,7 @@ export async function swapTokens(
     amountRaw = Math.floor(solAmount * LAMPORTS_PER_SOL);
   } else {
     const tokenAmount = amountUsd / fromPrice;
-    const decimals = getDecimalsForMint(inputMint);
+    const decimals = await getDecimalsForMint(inputMint);
     amountRaw = Math.floor(tokenAmount * (10 ** decimals));
   }
 

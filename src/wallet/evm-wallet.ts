@@ -16,14 +16,41 @@ const ERC20_ABI = [
   'function symbol() view returns (string)',
 ];
 
+// Public RPCs per chain — used when EVM_RPC_URL is not set or for multi-chain
+const PUBLIC_RPCS: Record<number, string> = {
+  1: 'https://eth.llamarpc.com',
+  137: 'https://polygon-rpc.com',
+  8453: 'https://mainnet.base.org',
+  42161: 'https://arb1.arbitrum.io/rpc',
+  998: 'https://rpc.hyperliquid.xyz/evm',
+};
+
 export function getProvider(chainId?: number): ethers.JsonRpcProvider {
   const id = chainId ?? config.evm.defaultChainId;
   let provider = providers.get(id);
   if (!provider) {
-    provider = new ethers.JsonRpcProvider(config.evm.rpcUrl);
+    const rpcUrl = config.evm.rpcUrl || PUBLIC_RPCS[id] || PUBLIC_RPCS[137];
+    // Use chain-specific public RPC if the configured RPC doesn't match the chain
+    const url = (config.evm.rpcUrl && id === config.evm.defaultChainId)
+      ? config.evm.rpcUrl
+      : (PUBLIC_RPCS[id] || rpcUrl);
+    provider = new ethers.JsonRpcProvider(url);
     providers.set(id, provider);
   }
   return provider;
+}
+
+/**
+ * Get a wallet using the local EVM_PRIVATE_KEY from env.
+ * Used when KMS is not available (local/demo mode).
+ */
+export function getLocalWallet(chainId?: number): ethers.Wallet | null {
+  if (!config.evm.privateKey) return null;
+  const pk = config.evm.privateKey.startsWith('0x')
+    ? config.evm.privateKey
+    : `0x${config.evm.privateKey}`;
+  const provider = getProvider(chainId);
+  return new ethers.Wallet(pk, provider);
 }
 
 /**

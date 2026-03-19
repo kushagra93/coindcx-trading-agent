@@ -114,6 +114,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with TickerProviderStat
         ),
         actions: [
           IconButton(
+            icon: Icon(Icons.bolt_rounded, color: colors.actionBackgroundPrimary, size: 22),
+            tooltip: 'Smart Trades',
+            onPressed: () => Navigator.pushNamed(context, '/smart-trades'),
+          ),
+          IconButton(
             icon: Icon(Icons.help_outline_rounded, color: colors.generalForegroundSecondary, size: 20),
             onPressed: () { _controller.text = 'help'; _sendMessage(); },
           ),
@@ -767,7 +772,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with TickerProviderStat
     final totalInvested = (data['totalInvested'] as num?)?.toDouble() ?? 0;
     final totalSold = (data['totalSold'] as num?)?.toDouble() ?? 0;
     final holdings = positions.where((p) => (p as Map<String, dynamic>)['side'] == 'buy').toList();
-    final netValue = totalInvested - totalSold;
+    final wallet = data['wallet'] as Map<String, dynamic>?;
+    final evmWallet = data['evmWallet'] as Map<String, dynamic>?;
+    final hyperliquid = data['hyperliquid'] as Map<String, dynamic>?;
 
     return Container(
       width: double.infinity,
@@ -787,184 +794,188 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with TickerProviderStat
               Icon(Icons.account_balance_wallet_rounded, size: 16, color: colors.actionBackgroundPrimary),
               const SizedBox(width: 4),
               Text('Portfolio', style: CoinDCXTypography.buttonSm.copyWith(color: colors.generalForegroundPrimary)),
-              const Spacer(),
-              Text('${history.length} trades', style: CoinDCXTypography.caption.copyWith(
-                color: colors.generalForegroundTertiary, fontSize: 9)),
             ],
           ),
-          const SizedBox(height: CoinDCXSpacing.xs),
+          const SizedBox(height: CoinDCXSpacing.sm),
 
-          // Summary stats
-          Container(
-            padding: const EdgeInsets.all(CoinDCXSpacing.xs),
-            decoration: BoxDecoration(
-              color: colors.generalBackgroundBgL2,
-              borderRadius: BorderRadius.circular(CoinDCXSpacing.radiusSm),
-            ),
-            child: Row(
+          // ── Solana Wallet ──
+          if (wallet != null) ...[
+            _portfolioSection('Solana Wallet', Icons.diamond_rounded, const Color(0xFF9945FF), colors,
               children: [
-                Expanded(child: _portfolioStat('Invested', _formatLargeNum(totalInvested), colors.generalForegroundPrimary, colors)),
-                Container(width: 1, height: 24, color: colors.generalStrokeL1),
-                Expanded(child: _portfolioStat('Sold', _formatLargeNum(totalSold), colors.generalForegroundSecondary, colors)),
-                Container(width: 1, height: 24, color: colors.generalStrokeL1),
-                Expanded(child: _portfolioStat('Net', _formatLargeNum(netValue), colors.actionBackgroundPrimary, colors)),
-              ],
-            ),
-          ),
+                _walletRow('SOL', (wallet['sol'] as num?)?.toDouble() ?? 0, '', colors),
+                ...(wallet['tokens'] as List<dynamic>? ?? []).take(5).map((t) {
+                  final tok = t as Map<String, dynamic>;
+                  final sym = tok['symbol'] as String? ?? tok['mint']?.toString().substring(0, 6) ?? '?';
+                  final amt = (tok['amount'] as num?)?.toDouble() ?? 0;
+                  return _walletRow(sym, amt, '', colors);
+                }),
+              ]),
+            const SizedBox(height: CoinDCXSpacing.xs),
+          ],
 
-          // Aggregated holdings
-          if (holdings.isNotEmpty) ...[
-            const SizedBox(height: CoinDCXSpacing.sm),
-            Text('HOLDINGS', style: CoinDCXTypography.caption.copyWith(
-              color: colors.generalForegroundTertiary, fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 1)),
-            const SizedBox(height: 4),
-            ...holdings.take(8).map((p) {
-              final pos = p as Map<String, dynamic>;
-              final symbol = pos['symbol'] as String? ?? '';
-              final amount = (pos['amount'] as num?)?.toDouble() ?? 0;
-              final avgPrice = (pos['price'] as num?)?.toDouble() ?? 0;
-              final costBasis = (pos['costBasis'] as num?)?.toDouble() ?? 0;
-              final tradeCount = (pos['tradeCount'] as num?)?.toInt() ?? 1;
-              return Container(
-                margin: const EdgeInsets.only(bottom: 4),
-                padding: const EdgeInsets.all(CoinDCXSpacing.xs),
-                decoration: BoxDecoration(
-                  color: colors.generalBackgroundBgL2,
-                  borderRadius: BorderRadius.circular(CoinDCXSpacing.radiusSm),
-                ),
-                child: InkWell(
-                  onTap: () { _controller.text = 'sell $symbol'; _sendMessage(); },
+          // ── EVM Wallet ──
+          if (evmWallet != null) ...[
+            _portfolioSection('EVM Wallet', Icons.link_rounded, const Color(0xFF627EEA), colors,
+              children: [
+                ..._evmChainRows(evmWallet, colors),
+              ]),
+            const SizedBox(height: CoinDCXSpacing.xs),
+          ],
+
+          // ── Hyperliquid Perps ──
+          if (hyperliquid != null) ...[
+            _portfolioSection('Hyperliquid', Icons.show_chart_rounded, const Color(0xFF00C853), colors,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(CoinDCXSpacing.xs),
+                  decoration: BoxDecoration(color: colors.generalBackgroundBgL2, borderRadius: BorderRadius.circular(CoinDCXSpacing.radiusSm)),
                   child: Row(
                     children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Text(symbol, style: CoinDCXTypography.buttonSm.copyWith(
-                                  color: colors.generalForegroundPrimary, fontSize: 13)),
-                                const SizedBox(width: 6),
-                                if (tradeCount > 1)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                    decoration: BoxDecoration(
-                                      color: colors.actionBackgroundPrimary.withValues(alpha: 0.12),
-                                      borderRadius: BorderRadius.circular(3),
-                                    ),
-                                    child: Text('$tradeCount buys', style: CoinDCXTypography.caption.copyWith(
-                                      color: colors.actionBackgroundPrimary, fontSize: 8, fontWeight: FontWeight.w600)),
-                                  ),
-                              ],
-                            ),
-                            Text('${amount.toStringAsFixed(4)} @ avg ${_formatPrice(avgPrice)}',
-                              style: CoinDCXTypography.caption.copyWith(color: colors.generalForegroundTertiary, fontSize: 9)),
-                          ],
-                        ),
-                      ),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text(_formatLargeNum(costBasis),
-                            style: CoinDCXTypography.numberSm.copyWith(color: colors.generalForegroundPrimary, fontSize: 12)),
-                          const SizedBox(height: 2),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: colors.negativeBackgroundPrimary.withValues(alpha: 0.15),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Text('SELL', style: CoinDCXTypography.caption.copyWith(
-                              color: colors.negativeBackgroundPrimary, fontSize: 9, fontWeight: FontWeight.w600)),
-                          ),
-                        ],
-                      ),
+                      Expanded(child: _portfolioStat('Equity', '\$${_fmtNum(hyperliquid['equity'])}', colors.generalForegroundPrimary, colors)),
+                      Container(width: 1, height: 20, color: colors.generalStrokeL1),
+                      Expanded(child: _portfolioStat('Available', '\$${_fmtNum(hyperliquid['available'])}', colors.actionBackgroundPrimary, colors)),
+                      Container(width: 1, height: 20, color: colors.generalStrokeL1),
+                      Expanded(child: _portfolioStat('Positions', '${(hyperliquid['positions'] as List<dynamic>?)?.length ?? 0}', colors.generalForegroundSecondary, colors)),
                     ],
                   ),
                 ),
-              );
-            }),
-          ] else
+                ...(hyperliquid['positions'] as List<dynamic>? ?? []).map((p) {
+                  final pos = p as Map<String, dynamic>;
+                  final coin = pos['coin'] as String? ?? '';
+                  final size = double.tryParse(pos['size']?.toString() ?? '') ?? 0;
+                  final entryPx = double.tryParse((pos['entryPx'] ?? pos['entryPrice'])?.toString() ?? '') ?? 0;
+                  final pnl = double.tryParse(pos['unrealizedPnl']?.toString() ?? '') ?? 0;
+                  final isLong = size > 0;
+                  return Container(
+                    margin: const EdgeInsets.only(top: 4),
+                    padding: const EdgeInsets.all(CoinDCXSpacing.xs),
+                    decoration: BoxDecoration(color: colors.generalBackgroundBgL2, borderRadius: BorderRadius.circular(CoinDCXSpacing.radiusSm)),
+                    child: Row(
+                      children: [
+                        Text(coin, style: CoinDCXTypography.buttonSm.copyWith(color: colors.generalForegroundPrimary, fontSize: 12)),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: (isLong ? colors.positiveBackgroundPrimary : colors.negativeBackgroundPrimary).withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                          child: Text(isLong ? 'LONG' : 'SHORT', style: CoinDCXTypography.caption.copyWith(
+                            color: isLong ? colors.positiveBackgroundPrimary : colors.negativeBackgroundPrimary,
+                            fontSize: 8, fontWeight: FontWeight.w700)),
+                        ),
+                        const Spacer(),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text('${size.abs().toStringAsFixed(4)} @ \$${entryPx.toStringAsFixed(2)}',
+                              style: CoinDCXTypography.caption.copyWith(color: colors.generalForegroundSecondary, fontSize: 9)),
+                            Text('${pnl >= 0 ? '+' : ''}\$${pnl.toStringAsFixed(2)}',
+                              style: CoinDCXTypography.numberSm.copyWith(
+                                color: pnl >= 0 ? colors.positiveBackgroundPrimary : colors.negativeBackgroundPrimary,
+                                fontSize: 10, fontWeight: FontWeight.w600)),
+                          ],
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+              ]),
+            const SizedBox(height: CoinDCXSpacing.xs),
+          ],
+
+          // ── Spot Holdings from trades ──
+          if (holdings.isNotEmpty) ...[
+            _portfolioSection('Spot Holdings', Icons.shopping_bag_rounded, colors.actionBackgroundPrimary, colors,
+              children: holdings.take(8).map((p) {
+                final pos = p as Map<String, dynamic>;
+                final symbol = pos['symbol'] as String? ?? '';
+                final amount = (pos['amount'] as num?)?.toDouble() ?? 0;
+                final avgPrice = (pos['price'] as num?)?.toDouble() ?? 0;
+                final costBasis = (pos['costBasis'] as num?)?.toDouble() ?? 0;
+                return InkWell(
+                  onTap: () { _controller.text = 'sell $symbol'; _sendMessage(); },
+                  child: Container(
+                    margin: const EdgeInsets.only(top: 4),
+                    padding: const EdgeInsets.all(CoinDCXSpacing.xs),
+                    decoration: BoxDecoration(color: colors.generalBackgroundBgL2, borderRadius: BorderRadius.circular(CoinDCXSpacing.radiusSm)),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text(symbol, style: CoinDCXTypography.buttonSm.copyWith(color: colors.generalForegroundPrimary, fontSize: 12)),
+                            Text('${amount.toStringAsFixed(4)} @ ${_formatPrice(avgPrice)}',
+                              style: CoinDCXTypography.caption.copyWith(color: colors.generalForegroundTertiary, fontSize: 9)),
+                          ]),
+                        ),
+                        Text('\$${costBasis.toStringAsFixed(2)}', style: CoinDCXTypography.numberSm.copyWith(color: colors.generalForegroundPrimary, fontSize: 11)),
+                      ],
+                    ),
+                  ),
+                );
+              }).toList()),
+          ],
+
+          // Empty state
+          if (wallet == null && evmWallet == null && hyperliquid == null && holdings.isEmpty)
             Padding(
               padding: const EdgeInsets.only(top: CoinDCXSpacing.xs),
               child: Text('No active holdings', style: CoinDCXTypography.bodySmall.copyWith(color: colors.generalForegroundTertiary)),
             ),
-
-          // Transaction history
-          if (history.isNotEmpty) ...[
-            const SizedBox(height: CoinDCXSpacing.sm),
-            Row(
-              children: [
-                Text('TRANSACTION HISTORY', style: CoinDCXTypography.caption.copyWith(
-                  color: colors.generalForegroundTertiary, fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 1)),
-                const Spacer(),
-                Text('latest ${history.length > 10 ? 10 : history.length} of ${history.length}', style: CoinDCXTypography.caption.copyWith(
-                  color: colors.generalForegroundTertiary, fontSize: 8)),
-              ],
-            ),
-            const SizedBox(height: 4),
-            ...history.take(10).map((t) {
-              final tx = t as Map<String, dynamic>;
-              final symbol = tx['symbol'] as String? ?? '';
-              final side = tx['side'] as String? ?? '';
-              final amountUsd = (tx['amountUsd'] as num?)?.toDouble() ?? 0;
-              final price = (tx['price'] as num?)?.toDouble() ?? 0;
-              final quantity = (tx['quantity'] as num?)?.toDouble() ?? 0;
-              final timestamp = (tx['timestamp'] as num?)?.toInt() ?? 0;
-              final isBuy = side == 'buy';
-              final time = DateTime.fromMillisecondsSinceEpoch(timestamp);
-              final timeStr = '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
-              final dateStr = '${time.day}/${time.month}';
-
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 18, height: 18,
-                      decoration: BoxDecoration(
-                        color: isBuy
-                          ? colors.positiveBackgroundPrimary.withValues(alpha: 0.12)
-                          : colors.negativeBackgroundPrimary.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Icon(
-                        isBuy ? Icons.arrow_downward_rounded : Icons.arrow_upward_rounded,
-                        size: 11,
-                        color: isBuy ? colors.positiveBackgroundPrimary : colors.negativeBackgroundPrimary,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('${side.toUpperCase()} $symbol',
-                            style: CoinDCXTypography.caption.copyWith(
-                              color: isBuy ? colors.positiveBackgroundPrimary : colors.negativeBackgroundPrimary,
-                              fontSize: 10, fontWeight: FontWeight.w600)),
-                          Text('${quantity.toStringAsFixed(4)} @ ${_formatPrice(price)}',
-                            style: CoinDCXTypography.caption.copyWith(color: colors.generalForegroundTertiary, fontSize: 8)),
-                        ],
-                      ),
-                    ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text('\$${amountUsd.toStringAsFixed(0)}',
-                          style: CoinDCXTypography.numberSm.copyWith(color: colors.generalForegroundPrimary, fontSize: 10)),
-                        Text('$dateStr $timeStr',
-                          style: CoinDCXTypography.caption.copyWith(color: colors.generalForegroundTertiary, fontSize: 8)),
-                      ],
-                    ),
-                  ],
-                ),
-              );
-            }),
-          ],
         ],
       ),
     );
+  }
+
+  Widget _portfolioSection(String title, IconData icon, Color accent, CoinDCXColorScheme colors, {required List<Widget> children}) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Icon(icon, size: 13, color: accent),
+        const SizedBox(width: 4),
+        Text(title, style: CoinDCXTypography.caption.copyWith(
+          color: colors.generalForegroundTertiary, fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 1)),
+      ]),
+      const SizedBox(height: 4),
+      ...children,
+    ]);
+  }
+
+  Widget _walletRow(String symbol, double amount, String chain, CoinDCXColorScheme colors) {
+    if (amount < 0.000001) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(children: [
+        Text(symbol, style: CoinDCXTypography.buttonSm.copyWith(color: colors.generalForegroundPrimary, fontSize: 11)),
+        if (chain.isNotEmpty) ...[
+          const SizedBox(width: 4),
+          Text('($chain)', style: CoinDCXTypography.caption.copyWith(color: colors.generalForegroundTertiary, fontSize: 8)),
+        ],
+        const Spacer(),
+        Text(amount < 1 ? amount.toStringAsFixed(6) : _formatLargeNum(amount),
+          style: CoinDCXTypography.numberSm.copyWith(color: colors.generalForegroundSecondary, fontSize: 11)),
+      ]),
+    );
+  }
+
+  List<Widget> _evmChainRows(Map<String, dynamic> evmWallet, CoinDCXColorScheme colors) {
+    final chains = evmWallet['chains'] as Map<String, dynamic>? ?? {};
+    final rows = <Widget>[];
+    for (final entry in chains.entries) {
+      final chain = entry.key;
+      final balances = entry.value as Map<String, dynamic>? ?? {};
+      for (final bEntry in balances.entries) {
+        final amount = (bEntry.value as num?)?.toDouble() ?? 0;
+        if (amount > 0.000001) {
+          rows.add(_walletRow(bEntry.key.toUpperCase(), amount, chain, colors));
+        }
+      }
+    }
+    return rows;
+  }
+
+  String _fmtNum(dynamic v) {
+    final n = double.tryParse(v?.toString() ?? '') ?? 0;
+    return n.toStringAsFixed(2);
   }
 
   Widget _portfolioStat(String label, String value, Color valueColor, CoinDCXColorScheme colors) {
@@ -981,8 +992,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with TickerProviderStat
 
   Widget _buildLeaderboardCard(Map<String, dynamic> data, CoinDCXColorScheme colors) {
     final traders = (data['traders'] as List<dynamic>?) ?? [];
-    final title = data['title'] as String? ?? 'Top Solana Traders (7d)';
+    final title = data['title'] as String? ?? 'Top Traders (7d)';
+    final source = data['source'] as String? ?? 'solana';
+    final sourceLabel = data['sourceLabel'] as String? ?? 'Solana';
     final isKol = title.toLowerCase().contains('kol');
+    final isHyperliquid = source == 'hyperliquid';
+    final wrLabel = isHyperliquid ? 'ROI' : 'Win%';
 
     return Container(
       width: double.infinity,
@@ -996,15 +1011,36 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with TickerProviderStat
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Header
           Row(
             children: [
               Icon(isKol ? Icons.star_rounded : Icons.emoji_events_rounded, size: 16, color: isKol ? Colors.purple : Colors.amber),
               const SizedBox(width: 4),
-              Expanded(child: Text(title, style: CoinDCXTypography.buttonSm.copyWith(color: colors.generalForegroundPrimary))),
-              Text('via GMGN', style: CoinDCXTypography.caption.copyWith(color: colors.generalForegroundTertiary, fontSize: 9)),
+              Expanded(child: Text('Top $sourceLabel Traders (7d)', style: CoinDCXTypography.buttonSm.copyWith(color: colors.generalForegroundPrimary))),
             ],
           ),
-          const SizedBox(height: CoinDCXSpacing.sm),
+          const SizedBox(height: CoinDCXSpacing.xs),
+
+          // ── Chain Switcher Tabs ──
+          if (!isKol) ...[
+            Row(
+              children: [
+                _leaderboardTab('Solana', source == 'solana', const Color(0xFF9945FF), colors, () {
+                  _controller.text = 'top traders solana'; _sendMessage();
+                }),
+                const SizedBox(width: 6),
+                _leaderboardTab('Hyperliquid', source == 'hyperliquid', const Color(0xFF00C853), colors, () {
+                  _controller.text = 'top traders hyperliquid'; _sendMessage();
+                }),
+                const SizedBox(width: 6),
+                _leaderboardTab('BNB', source == 'bnb', const Color(0xFFF0B90B), colors, () {
+                  _controller.text = 'top traders bnb'; _sendMessage();
+                }),
+              ],
+            ),
+            const SizedBox(height: CoinDCXSpacing.sm),
+          ],
+
           // Column headers
           Padding(
             padding: const EdgeInsets.only(bottom: 4),
@@ -1013,7 +1049,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with TickerProviderStat
                 SizedBox(width: 22, child: Text('#', style: CoinDCXTypography.caption.copyWith(color: colors.generalForegroundTertiary, fontSize: 9))),
                 Expanded(child: Text('Wallet', style: CoinDCXTypography.caption.copyWith(color: colors.generalForegroundTertiary, fontSize: 9))),
                 SizedBox(width: 70, child: Text('PnL 7d', style: CoinDCXTypography.caption.copyWith(color: colors.generalForegroundTertiary, fontSize: 9), textAlign: TextAlign.right)),
-                SizedBox(width: 40, child: Text('Win%', style: CoinDCXTypography.caption.copyWith(color: colors.generalForegroundTertiary, fontSize: 9), textAlign: TextAlign.right)),
+                SizedBox(width: 40, child: Text(wrLabel, style: CoinDCXTypography.caption.copyWith(color: colors.generalForegroundTertiary, fontSize: 9), textAlign: TextAlign.right)),
                 const SizedBox(width: 50),
               ],
             ),
@@ -1083,7 +1119,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with TickerProviderStat
                     SizedBox(
                       width: 40,
                       child: Text(
-                        '${(wr * 100).toStringAsFixed(0)}%',
+                        '${wr.toStringAsFixed(0)}%',
                         style: CoinDCXTypography.numberSm.copyWith(color: colors.generalForegroundSecondary, fontSize: 11),
                         textAlign: TextAlign.right,
                       ),
@@ -1104,6 +1140,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with TickerProviderStat
             );
           }),
         ],
+      ),
+    );
+  }
+
+  Widget _leaderboardTab(String label, bool isActive, Color accent, CoinDCXColorScheme colors, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: isActive ? accent.withValues(alpha: 0.2) : colors.generalBackgroundBgL2,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: isActive ? accent : colors.generalStrokeL1, width: isActive ? 1.5 : 1),
+        ),
+        child: Text(label, style: CoinDCXTypography.caption.copyWith(
+          color: isActive ? accent : colors.generalForegroundTertiary,
+          fontSize: 10, fontWeight: isActive ? FontWeight.w700 : FontWeight.w500)),
       ),
     );
   }

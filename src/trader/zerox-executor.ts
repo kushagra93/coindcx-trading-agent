@@ -4,7 +4,7 @@ import type { TradeIntent, TradeResult, Quote, QuoteParams, Chain } from '../cor
 import { EVM_CHAIN_IDS } from '../core/types.js';
 import type { OrderExecutor } from './types.js';
 import type { EncryptedKey } from '../wallet/types.js';
-import { getWallet } from '../wallet/evm-wallet.js';
+import { getWallet, getLocalWallet } from '../wallet/evm-wallet.js';
 
 const log = createChildLogger('0x-executor');
 
@@ -75,13 +75,15 @@ export class ZeroXExecutor implements OrderExecutor {
       return { success: true, txHash: 'dry-run-0x-' + Date.now(), amountOut: '0' };
     }
 
-    if (!encryptedKey) {
-      return { success: false, error: 'No encrypted key provided for signing' };
+    if (!encryptedKey && !config.evm.privateKey) {
+      return { success: false, error: 'No private key available — set EVM_PRIVATE_KEY or provide encrypted key' };
     }
 
     try {
       const chainId = getChainId(intent.chain);
-      const wallet = await getWallet(encryptedKey, chainId);
+      const wallet = config.evm.privateKey
+        ? getLocalWallet(chainId)!
+        : await getWallet(encryptedKey!, chainId);
 
       // Get swap quote with transaction data
       const quote = await this.getQuote({

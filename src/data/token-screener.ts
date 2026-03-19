@@ -100,6 +100,52 @@ const DEXSCREENER_CHAIN_MAP: Record<string, string> = {
   base: 'base',
   arbitrum: 'arbitrum',
   polygon: 'polygon',
+  bsc: 'bsc',
+  hyperliquid: 'hyperliquid',
+  monad: 'monad',
+  megaeth: 'megaeth',
+};
+
+// Popular tokens per chain for seeding trending data (DexScreener token addresses)
+const CHAIN_SEED_TOKENS: Record<string, string[]> = {
+  bsc: [
+    '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c', // WBNB
+    '0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82', // CAKE
+    '0x2170Ed0880ac9A755fd29B2688956BD959F933F8', // ETH
+    '0x7130d2A12B9BCbFAe4f2634d864A1Ee1Ce3Ead9c', // BTCB
+    '0x1D2F0da169ceB9fC7B3144628dB156f3F6c60dBE', // XRP
+    '0xfb6115445Bff7b52FeB98650C87f44907E58f802', // AAVE
+    '0xBf5140A22578168FD562DCcF235E5D43A02ce9B1', // UNI
+    '0x570A5D26f7765Ecb712C0924E4De545B89fD43dF', // SOL
+    '0x76A797A59Ba2C17726896976B7B3747BfD1d220f', // TON
+    '0xCE7de646e7208a4Ef112cb6ed5038FA6cC6b12e3', // TRX
+  ],
+  monad: [], // Monad is new — rely on profiles/boosts discovery
+  megaeth: [], // MegaETH is new — rely on profiles/boosts discovery
+  hyperliquid: [
+    '0x0d01dc56dcaaca66ad901c959B4011EC', // HYPE (placeholder, may need update)
+  ],
+  base: [
+    '0x4ed4E862860beD51a9570b96d89aF5E1B0Efefed', // DEGEN
+    '0x532f27101965dd16442E59d40670FaF5eBB142E4', // BRETT
+    '0x940181a94A35A4569E4529A3CDfB74e38FD98631', // AERO
+    '0x0b3e328455c4059EEb9e3f84b5543F74E24e7E1b', // VIRTUAL
+    '0xBC45647eA894030a4E9801Ec03479739FA2485F0', // TOSHI
+    '0xA88594D404727625A9437C3f886C7643872296AE', // WELL
+  ],
+  ethereum: [
+    '0x6982508145454Ce325dDbE47a25d4ec3d2311933', // PEPE
+    '0x95aD61b0a150d79219dCF64E1E6Cc01f0B64C4cE', // SHIB
+    '0x514910771AF9Ca656af840dff83E8264EcF986CA', // LINK
+    '0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984', // UNI
+    '0x7Fc66500c84A76Ad7e9c93437bFc5Ac33E2DDaE9', // AAVE
+    '0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599', // WBTC
+  ],
+  arbitrum: [
+    '0x912CE59144191C1204E64559FE8253a0e49E6548', // ARB
+    '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9', // USDT
+    '0x5979D7b546E38E9Ab8FE1e7CaA23170C0b02F54c', // wstETH
+  ],
 };
 
 const REVERSE_CHAIN_MAP: Record<string, string> = {};
@@ -422,11 +468,117 @@ async function fetchDexScreenerBoosted(): Promise<TokenMetrics[]> {
   }
 }
 
+/**
+ * Fetch trending tokens from DexScreener for specific chains.
+ * Uses token-profiles and token-boosts which cover all chains,
+ * then batch-fetches pair data per chain.
+ */
+async function fetchDexScreenerMultiChain(chains: string[]): Promise<TokenMetrics[]> {
+  try {
+    const [profilesRes, boostsRes] = await Promise.all([
+      fetch(`${DEXSCREENER_BASE}/token-profiles/latest/v1`).then(r => r.ok ? r.json() : []),
+      fetch(`${DEXSCREENER_BASE}/token-boosts/latest/v1`).then(r => r.ok ? r.json() : []),
+    ]);
+
+    const profiles = Array.isArray(profilesRes) ? profilesRes as Array<{
+      tokenAddress: string; chainId: string; icon?: string;
+    }> : [];
+    const boosts = Array.isArray(boostsRes) ? boostsRes as Array<{
+      tokenAddress: string; chainId: string; amount?: number; icon?: string;
+    }> : [];
+
+    const targetChains = new Set(chains);
+    const seen = new Set<string>();
+    const candidates: Array<{ address: string; chain: string; icon?: string; boostAmt?: number }> = [];
+
+    for (const p of profiles) {
+      if (!targetChains.has(p.chainId)) continue;
+      const key = `${p.chainId}:${p.tokenAddress}`.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        candidates.push({ address: p.tokenAddress, chain: p.chainId, icon: p.icon });
+      }
+    }
+    for (const b of boosts) {
+      if (!targetChains.has(b.chainId)) continue;
+      const key = `${b.chainId}:${b.tokenAddress}`.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        candidates.push({ address: b.tokenAddress, chain: b.chainId, icon: b.icon, boostAmt: b.amount });
+      }
+    }
+
+    // Also add seed tokens for each chain
+    for (const chain of chains) {
+      const seeds = CHAIN_SEED_TOKENS[chain] ?? [];
+      for (const addr of seeds) {
+        const key = `${chain}:${addr}`.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          candidates.push({ address: addr, chain });
+        }
+      }
+    }
+
+    if (candidates.length === 0) return [];
+
+    const byChain = new Map<string, string[]>();
+    for (const c of candidates) {
+      if (!byChain.has(c.chain)) byChain.set(c.chain, []);
+      byChain.get(c.chain)!.push(c.address);
+    }
+
+    const allPairs: DexScreenerPair[] = [];
+    for (const [chain, addrs] of byChain) {
+      const batches: string[][] = [];
+      for (let i = 0; i < addrs.length; i += 30) batches.push(addrs.slice(i, i + 30));
+      for (const batch of batches) {
+        try {
+          const res = await fetch(`${DEXSCREENER_BASE}/tokens/v1/${chain}/${batch.join(',')}`);
+          if (res.ok) {
+            const pairs = await res.json() as DexScreenerPair[];
+            if (Array.isArray(pairs)) allPairs.push(...pairs);
+          }
+        } catch (e) {
+          log.warn({ err: e, chain }, 'Multi-chain batch lookup failed');
+        }
+      }
+    }
+
+    const pairsByToken = new Map<string, DexScreenerPair[]>();
+    for (const pair of allPairs) {
+      const addr = pair.baseToken.address.toLowerCase();
+      if (!pairsByToken.has(addr)) pairsByToken.set(addr, []);
+      pairsByToken.get(addr)!.push(pair);
+    }
+
+    const boostMap = new Map<string, number>();
+    for (const c of candidates) {
+      if (c.boostAmt) boostMap.set(c.address.toLowerCase(), c.boostAmt);
+    }
+
+    const results: TokenMetrics[] = [];
+    for (const [addr, pairs] of pairsByToken) {
+      const best = pickBestPair(pairs);
+      const m = pairToMetrics(best);
+      const boost = boostMap.get(addr);
+      if (boost) m.boosts = boost;
+      if (m.marketCap >= 50_000) results.push(m);
+    }
+
+    return results;
+  } catch (e) {
+    log.warn({ err: e }, 'DexScreener multi-chain fetch failed');
+    return [];
+  }
+}
+
 export async function fetchTrending(): Promise<TokenMetrics[]> {
-  const [birdeyeTokens, birdeyeVolume, dexTokens] = await Promise.all([
+  const [birdeyeTokens, birdeyeVolume, dexBoosted, dexMultiChain] = await Promise.all([
     fetchBirdeyeTrending(),
     fetchBirdeyeTopVolume(),
     fetchDexScreenerBoosted(),
+    fetchDexScreenerMultiChain(['bsc', 'monad', 'megaeth', 'hyperliquid', 'base', 'ethereum', 'arbitrum']),
   ]);
 
   const merged = new Map<string, TokenMetrics>();
@@ -438,52 +590,69 @@ export async function fetchTrending(): Promise<TokenMetrics[]> {
       merged.set(t.address.toLowerCase(), t);
     }
   }
-  for (const t of dexTokens) {
+  for (const t of dexBoosted) {
     if (t.address) merged.set(t.address.toLowerCase(), t);
   }
+  for (const t of dexMultiChain) {
+    if (t.address && !merged.has(t.address.toLowerCase())) {
+      merged.set(t.address.toLowerCase(), t);
+    }
+  }
 
-  // Birdeye tokens lack 5m/1h/6h data — enrich via DexScreener batch lookup
+  // Enrich tokens missing granular price data — group by chain for batch lookup
   const needsEnrich = Array.from(merged.values()).filter(
-    t => t.priceChange5m === 0 && t.priceChange1h === 0 && t.priceChange6h === 0
-      && t.address
+    t => t.priceChange5m === 0 && t.priceChange1h === 0 && t.priceChange6h === 0 && t.address
   );
   if (needsEnrich.length > 0) {
-    const addrs = needsEnrich.map(t => t.address!);
-    try {
-      const batchUrl = `${DEXSCREENER_BASE}/tokens/v1/solana/${addrs.join(',')}`;
-      const batchRes = await fetch(batchUrl);
-      if (batchRes.ok) {
-        const pairs = await batchRes.json() as DexScreenerPair[];
-        const pairsByAddr = new Map<string, DexScreenerPair[]>();
-        for (const p of (Array.isArray(pairs) ? pairs : [])) {
-          const a = p.baseToken.address.toLowerCase();
-          if (!pairsByAddr.has(a)) pairsByAddr.set(a, []);
-          pairsByAddr.get(a)!.push(p);
-        }
-        for (const t of needsEnrich) {
-          const tokenPairs = pairsByAddr.get(t.address!.toLowerCase());
-          if (tokenPairs && tokenPairs.length > 0) {
-            const best = pickBestPair(tokenPairs);
-            t.priceChange5m = best.priceChange?.m5 ?? 0;
-            t.priceChange1h = best.priceChange?.h1 ?? 0;
-            t.priceChange6h = best.priceChange?.h6 ?? 0;
-            t.priceChange24h = best.priceChange?.h24 ?? t.priceChange24h;
-            if (!t.imageUrl && best.info?.imageUrl) t.imageUrl = best.info.imageUrl;
-            t.txnsBuys24h = best.txns?.h24?.buys ?? 0;
-            t.txnsSells24h = best.txns?.h24?.sells ?? 0;
-            const ageMs = best.pairCreatedAt ? Date.now() - best.pairCreatedAt : 0;
-            if (ageMs > 0) t.ageMinutes = Math.floor(ageMs / 60_000);
+    const byChain = new Map<string, TokenMetrics[]>();
+    for (const t of needsEnrich) {
+      const dexChain = DEXSCREENER_CHAIN_MAP[t.chain] ?? t.chain;
+      if (!byChain.has(dexChain)) byChain.set(dexChain, []);
+      byChain.get(dexChain)!.push(t);
+    }
+
+    for (const [chain, tokens] of byChain) {
+      try {
+        const addrs = tokens.map(t => t.address!);
+        const batches: string[][] = [];
+        for (let i = 0; i < addrs.length; i += 30) batches.push(addrs.slice(i, i + 30));
+
+        for (const batch of batches) {
+          const batchUrl = `${DEXSCREENER_BASE}/tokens/v1/${chain}/${batch.join(',')}`;
+          const batchRes = await fetch(batchUrl);
+          if (!batchRes.ok) continue;
+          const pairs = await batchRes.json() as DexScreenerPair[];
+          const pairsByAddr = new Map<string, DexScreenerPair[]>();
+          for (const p of (Array.isArray(pairs) ? pairs : [])) {
+            const a = p.baseToken.address.toLowerCase();
+            if (!pairsByAddr.has(a)) pairsByAddr.set(a, []);
+            pairsByAddr.get(a)!.push(p);
+          }
+          for (const t of tokens) {
+            const tokenPairs = pairsByAddr.get(t.address!.toLowerCase());
+            if (tokenPairs && tokenPairs.length > 0) {
+              const best = pickBestPair(tokenPairs);
+              t.priceChange5m = best.priceChange?.m5 ?? 0;
+              t.priceChange1h = best.priceChange?.h1 ?? 0;
+              t.priceChange6h = best.priceChange?.h6 ?? 0;
+              t.priceChange24h = best.priceChange?.h24 ?? t.priceChange24h;
+              if (!t.imageUrl && best.info?.imageUrl) t.imageUrl = best.info.imageUrl;
+              t.txnsBuys24h = best.txns?.h24?.buys ?? 0;
+              t.txnsSells24h = best.txns?.h24?.sells ?? 0;
+              const ageMs = best.pairCreatedAt ? Date.now() - best.pairCreatedAt : 0;
+              if (ageMs > 0) t.ageMinutes = Math.floor(ageMs / 60_000);
+            }
           }
         }
+      } catch (e) {
+        log.warn({ err: e, chain }, 'Enrichment via DexScreener failed');
       }
-    } catch (e) {
-      log.warn({ err: e }, 'Birdeye enrichment via DexScreener failed');
     }
   }
 
   const results = Array.from(merged.values());
   results.sort((a, b) => b.volume24h - a.volume24h);
-  return results.slice(0, 50);
+  return results.slice(0, 80);
 }
 
 export async function fetchGainers(): Promise<TokenMetrics[]> {
@@ -1077,7 +1246,7 @@ export async function screenByAddress(address: string, chainHint?: string): Prom
   return screenToken(metrics);
 }
 
-// ─── GMGN Top Traders Leaderboard ─────────────────────────────────────
+// ─── Leaderboard (Hyperliquid + GMGN fallback) ───────────────────────
 
 export interface TopTrader {
   walletAddress: string;
@@ -1099,37 +1268,116 @@ export interface TopTrader {
   trades2x5x: number;
   solBalance: number;
   lastActive: number;
+  accountValue?: number;
+  roi?: number;
+  source?: string;
 }
 
 const leaderboardCache = new LRUCache<string, TopTrader[]>({ max: 5, ttl: 5 * 60_000 });
 
-export async function fetchTopTraders(
-  period: '7d' | '30d' = '7d',
-  orderBy: 'pnl_7d' | 'pnl_30d' | 'winrate_7d' | 'realized_profit_7d' = 'pnl_7d',
+/**
+ * Fetch leaderboard from Hyperliquid stats API.
+ */
+async function fetchHyperliquidLeaderboard(
+  period: '7d' | '30d',
+  sortBy: string,
 ): Promise<TopTrader[]> {
-  const cacheKey = `${period}_${orderBy}`;
-  const cached = leaderboardCache.get(cacheKey);
-  if (cached) return cached;
-
   try {
-    const url = `https://gmgn.ai/defi/quotation/v1/rank/sol/wallets/${period}?orderby=${orderBy}&direction=desc`;
+    const resp = await fetch('https://stats-data.hyperliquid.xyz/Mainnet/leaderboard', {
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) {
+      log.warn({ status: resp.status }, 'Hyperliquid leaderboard fetch failed');
+      return [];
+    }
+
+    const data = await resp.json() as { leaderboardRows: Array<{
+      ethAddress: string;
+      accountValue: string;
+      windowPerformances: Array<[string, { pnl: string; roi: string; vlm: string }]>;
+      displayName?: string;
+      prize?: number;
+    }> };
+
+    const rows = data.leaderboardRows ?? [];
+    const periodKey = period === '30d' ? 'month' : 'week';
+
+    const traders: TopTrader[] = rows.map(r => {
+      const weekPerf = r.windowPerformances.find(([k]) => k === 'week')?.[1];
+      const monthPerf = r.windowPerformances.find(([k]) => k === 'month')?.[1];
+      const dayPerf = r.windowPerformances.find(([k]) => k === 'day')?.[1];
+      const allTimePerf = r.windowPerformances.find(([k]) => k === 'allTime')?.[1];
+
+      return {
+        walletAddress: r.ethAddress,
+        name: r.displayName || `${r.ethAddress.slice(0, 6)}...${r.ethAddress.slice(-4)}`,
+        twitterUsername: '',
+        tags: [],
+        avatar: '',
+        pnl7d: parseFloat(weekPerf?.pnl ?? '0'),
+        pnl30d: parseFloat(monthPerf?.pnl ?? '0'),
+        realizedProfit7d: parseFloat(weekPerf?.pnl ?? '0'),
+        realizedProfit30d: parseFloat(monthPerf?.pnl ?? '0'),
+        winRate7d: parseFloat(weekPerf?.roi ?? '0') * 100,
+        winRate30d: parseFloat(monthPerf?.roi ?? '0') * 100,
+        buys7d: 0,
+        sells7d: 0,
+        volume7d: parseFloat(weekPerf?.vlm ?? '0'),
+        avgCost7d: 0,
+        trades5xPlus: 0,
+        trades2x5x: 0,
+        solBalance: 0,
+        lastActive: 0,
+        accountValue: parseFloat(r.accountValue),
+        roi: parseFloat((period === '30d' ? monthPerf : weekPerf)?.roi ?? '0') * 100,
+        source: 'hyperliquid',
+      };
+    });
+
+    // Sort by requested criteria
+    if (sortBy.includes('pnl')) {
+      const key = period === '30d' ? 'pnl30d' : 'pnl7d';
+      traders.sort((a, b) => b[key] - a[key]);
+    } else if (sortBy.includes('winrate') || sortBy.includes('roi')) {
+      const key = period === '30d' ? 'winRate30d' : 'winRate7d';
+      traders.sort((a, b) => b[key] - a[key]);
+    } else if (sortBy.includes('volume')) {
+      traders.sort((a, b) => b.volume7d - a.volume7d);
+    } else {
+      traders.sort((a, b) => b.pnl7d - a.pnl7d);
+    }
+
+    return traders.slice(0, 50);
+  } catch (err) {
+    log.warn({ err }, 'Hyperliquid leaderboard fetch failed');
+    return [];
+  }
+}
+
+/**
+ * Fallback: Fetch leaderboard from GMGN (may be Cloudflare-blocked).
+ */
+async function fetchGMGNLeaderboard(
+  period: '7d' | '30d',
+  orderBy: string,
+  chain: 'sol' | 'bsc' = 'sol',
+): Promise<TopTrader[]> {
+  try {
+    const url = `https://gmgn.ai/defi/quotation/v1/rank/${chain}/wallets/${period}?orderby=${orderBy}&direction=desc`;
     const resp = await fetch(url, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
         'Accept': 'application/json',
         'Referer': 'https://gmgn.ai/',
       },
+      signal: AbortSignal.timeout(8000),
     });
 
-    if (!resp.ok) {
-      log.warn({ status: resp.status }, 'GMGN leaderboard request failed');
-      return [];
-    }
-
+    if (!resp.ok) return [];
     const data = await resp.json() as any;
     if (data.code !== 0 || !data.data?.rank) return [];
 
-    const traders: TopTrader[] = data.data.rank.slice(0, 50).map((w: any) => ({
+    return data.data.rank.slice(0, 50).map((w: any) => ({
       walletAddress: w.wallet_address || w.address || '',
       name: w.name || w.twitter_name || '',
       twitterUsername: w.twitter_username || '',
@@ -1149,19 +1397,61 @@ export async function fetchTopTraders(
       trades2x5x: w.pnl_2x_5x_num_7d || 0,
       solBalance: parseFloat(w.sol_balance) || 0,
       lastActive: w.last_active || 0,
+      source: chain === 'bsc' ? 'gmgn_bnb' : 'gmgn_sol',
     }));
-
-    leaderboardCache.set(cacheKey, traders);
-    return traders;
-  } catch (err) {
-    log.error({ err }, 'Failed to fetch GMGN leaderboard');
+  } catch {
     return [];
   }
 }
 
+export async function fetchTopTraders(
+  period: '7d' | '30d' = '7d',
+  orderBy: 'pnl_7d' | 'pnl_30d' | 'winrate_7d' | 'realized_profit_7d' = 'pnl_7d',
+  source: 'solana' | 'hyperliquid' | 'bnb' | 'auto' = 'auto',
+): Promise<TopTrader[]> {
+  const cacheKey = `${source}_${period}_${orderBy}`;
+  const cached = leaderboardCache.get(cacheKey);
+  if (cached) return cached;
+
+  let traders: TopTrader[] = [];
+
+  // Fetch from requested source, then fallback to others
+  const fetchers: Array<() => Promise<TopTrader[]>> = [];
+
+  if (source === 'hyperliquid') {
+    fetchers.push(() => fetchHyperliquidLeaderboard(period, orderBy));
+  } else if (source === 'solana') {
+    fetchers.push(
+      () => fetchGMGNLeaderboard(period, orderBy, 'sol'),
+      () => fetchHyperliquidLeaderboard(period, orderBy), // fallback
+    );
+  } else if (source === 'bnb') {
+    fetchers.push(
+      () => fetchGMGNLeaderboard(period, orderBy, 'bsc'),
+      () => fetchGMGNLeaderboard(period, orderBy, 'sol'), // fallback
+    );
+  } else {
+    fetchers.push(
+      () => fetchGMGNLeaderboard(period, orderBy, 'sol'),
+      () => fetchHyperliquidLeaderboard(period, orderBy),
+    );
+  }
+
+  for (const fetcher of fetchers) {
+    traders = await fetcher();
+    if (traders.length > 0) break;
+  }
+
+  if (traders.length > 0) {
+    leaderboardCache.set(cacheKey, traders);
+  }
+  return traders;
+}
+
 export async function fetchKOLs(): Promise<TopTrader[]> {
   const all = await fetchTopTraders('7d', 'pnl_7d');
+  // For HL leaderboard, return top performers with display names
   return all.filter(t =>
-    t.tags.includes('kol') || t.tags.includes('top_followed') || t.twitterUsername,
-  ).sort((a, b) => b.realizedProfit7d - a.realizedProfit7d);
+    t.name && !t.name.includes('...') || t.twitterUsername || t.tags.includes('kol'),
+  ).sort((a, b) => b.realizedProfit7d - a.realizedProfit7d).slice(0, 30);
 }
