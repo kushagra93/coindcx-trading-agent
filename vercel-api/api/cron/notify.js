@@ -262,11 +262,10 @@ function buildDigest(newTokens, droppedTokens, audits) {
       // Safety check
       lines.push(`🛡 ${auditSummary(audit)}`);
 
-      // Contract (copyable)
-      lines.push(`\`${t.address}\``);
-
-      // CTA links — web link clickable, app deeplink as copyable text
-      lines.push(`👉 [Trade on CoinDCX](${cdxLinks.web}) · [Chart](${dex})`);
+      // Contract + links
+      lines.push(`📋 \`${t.address}\``);
+      lines.push(`👉 _Copy CA above → paste on CoinDCX Web3 to trade_`);
+      lines.push(`📊 [View Chart](${dex})`);
 
       // Separator between tokens
       if (i < newTokens.length - 1) {

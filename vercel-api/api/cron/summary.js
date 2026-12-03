@@ -146,7 +146,8 @@ function buildSummary(hot, allTokens, audits, isMorningDigest) {
     lines.push(`${medal} ${risk} *${esc(t.symbol)}* — ${esc(t.name)}`);
     lines.push(`   💵 ${esc(fmtUsd(t.price))} \\(${sign}${esc(t.priceChange24h.toFixed(0))}%\\) · MCap ${esc(fmtUsd(t.marketCap))}`);
     lines.push(`   🛡 ${esc(auditLine)} · Age: ${esc(fmtAge(t.ageMinutes))}`);
-    lines.push(`   \`${t.address.slice(0, 6)}...${t.address.slice(-4)}\` [CoinDCX](${cdx}) · [Chart](${dex})`);
+    lines.push(`   📋 \`${t.address}\``);
+    lines.push(`   _Copy CA → paste on CoinDCX Web3_ · [Chart](${dex})`);
 
     if (i < top5.length - 1) {
       lines.push(``);
@@ -161,6 +162,7 @@ function buildSummary(hot, allTokens, audits, isMorningDigest) {
     for (const t of newbies) {
       const sign = t.priceChange24h >= 0 ? '\\+' : '';
       lines.push(`• *${esc(t.symbol)}* — ${esc(fmtAge(t.ageMinutes))} old, ${sign}${esc(t.priceChange24h.toFixed(0))}%, MCap ${esc(fmtUsd(t.marketCap))}`);
+      lines.push(`  \`${t.address}\``);
     }
     lines.push(``);
   }
